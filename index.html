@@ -1064,7 +1064,7 @@ function applyNotif(r,id,when,rates){
 const tgCfg=()=>((get('tgcfg-'+me)||{}).data)||{};
 const tgSave=d=>put('tgcfg-'+me,'tgcfg',me,d);
 async function tgApi(token,method,body){
-  const r=await fetch('https://api.telegram.org/bot'+token+'/'+method,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);
+  const r=await fetch('https://api.telegram.org/bot'+token+'/'+method,body?{method:'POST',body:new URLSearchParams(body)}:undefined); // form-encoded: без CORS-preflight
   return r.json();
 }
 const TG_HELP='Привет! Я записываю траты в приложение «Мы».\n\nСкопируй уведомление банка и пришли мне, например:\n\nПокупка Pinduoduo\n-2,73 $\nДоступно: 65 498,06 ₸\nСписано с SuperCard **1992\n\nМожно несколько уведомлений в одном сообщении. Можно и коротко: «кофе 1200» или «+50000 зарплата».\n\nЯ отвечаю, когда приложение «Мы» открыто: сообщения ждут до 24 часов.';
