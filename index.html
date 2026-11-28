@@ -1024,7 +1024,7 @@ function stmtPreview(rows,bank,avail,skipped,rates){
       });
       rows.forEach(r=>{if(r.bad&&r.fixId&&!r.on&&!r.dup&&get(r.fixId))del(r.fixId)}); // обрезанная запись операции, которую не учитываем
       const bv=num(bal);if(isFinite(bv)){const a=get(id);put(id,'acct',a.owner,Object.assign({},a.data,{start:(+a.data.start||0)+bv-accBal(id)}))}
-      render.hold=false;LS.set('accSel',id);close_();render();
+      render.hold=false;LS.set('accSel',id);render();opsSt=null;opsAll({src:'stmt',acc:id});
       toast('Записано '+n+(u?', убрал из «Новых оплат» '+u:'')+(isFinite(num(bal))?' · баланс '+fmt(num(bal)):''));
     };
   };
@@ -1291,6 +1291,7 @@ function txForm(t0,opts){
   if(!accOf(st.acc))st.acc='';if(!accOf(st.to))st.to='';
   if(!st.cat)st.cat=st.typ==='inc'?'Зарплата':LS.get('lastCat','Продукты');
   if(st.typ==='tr'&&!st.acc)st.acc=(accts()[0]||{}).id||'';
+  const done=()=>opts.back?opts.back():close_();
   const amtHtml=()=>{
     const v=evalExpr(st.ex),op=/[+−×]/.test(st.ex);let left='';
     if(st.typ==='exp'&&st.bud&&get(st.bud)){const b=get(st.bud),[m1,m2]=monthRange(st.d||todayKey());left='В «'+esc(b.data.name)+'» останется '+fmt(b.data.limit-budSpent(st.bud,m1,m2)+(t0&&d0.bud===st.bud?d0.a:0)-v)}
@@ -1319,7 +1320,7 @@ function txForm(t0,opts){
     s.querySelectorAll('.hscroll').forEach((e,i)=>{if(keep[i]!=null)e.scrollLeft=keep[i];else{const on=e.querySelector('.on');if(on)e.scrollLeft=on.offsetLeft-e.offsetWidth/2+on.offsetWidth/2}});
     s.scrollTop=top;
     const upd=()=>{q(s,'kAm').innerHTML=amtHtml()};
-    q(s,'kX').onclick=close_;
+    q(s,'kX').onclick=done;
     s.querySelectorAll('[data-ty]').forEach(b=>b.onclick=()=>{st.typ=b.dataset.ty;if(st.typ==='tr'&&!st.acc)st.acc=(accts()[0]||{}).id||'';if(st.typ==='inc'&&!INC_CATS.find(c=>c[0]===st.cat))st.cat='Зарплата';if(st.typ==='exp'&&!EXP_CATS.find(c=>c[0]===st.cat))st.cat=LS.get('lastCat','Продукты');draw(s)});
     s.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>{st.acc=b.dataset.acc;if(st.to===st.acc)st.to='';draw(s)});
     s.querySelectorAll('[data-to]').forEach(b=>b.onclick=()=>{st.to=b.dataset.to;draw(s)});
@@ -1336,18 +1337,19 @@ function txForm(t0,opts){
       else{if(/,\d\d$/.test(last)||last.replace(/\D/g,'').length>=10)return;if(last==='0')e=e.slice(0,-1);e+=k}
       st.ex=e;upd()});
     if(ib)q(s,'kIg').onclick=()=>{del(ib.id);close_()};
-    if(t0)q(s,'kRm').onclick=()=>{if(confirm('Удалить запись?')){del(t0.id);close_()}};
+    if(t0)q(s,'kRm').onclick=()=>{if(confirm('Удалить запись?')){del(t0.id);done()}};
   };
   const save=()=>{
     const a=evalExpr(st.ex);if(!(a>0)){toast('Введи сумму');return}
     if(st.typ==='tr'&&(!st.acc||!st.to||st.acc===st.to)){toast('Выбери, откуда и куда');return}
     const d={t:st.typ,a,cat:st.typ==='tr'?'Перевод':st.cat,note:st.note.trim(),d:st.d||todayKey(),shared:st.typ==='exp'&&st.shared,acc:st.acc||'',to:st.typ==='tr'?st.to:'',bud:st.typ==='exp'?st.bud:''};
     if(st.typ==='exp')LS.set('lastCat',st.cat);if(st.acc)LS.set('lastAcc',st.acc);
+    if(t0)['src','fx','time'].forEach(k=>{if(d0[k]!=null)d[k]=d0[k]}); // откуда запись (выписка, бот) и сумма в валюте — не теряем при правке
     put(t0?t0.id:'tx-'+uid(),'tx',t0?t0.owner:me,d);
     if(ib){rememberCat(ib.data.m,st.cat,st.acc,st.bud);del(ib.id)}
     if(pl)advancePlan(pl);
     if(opts.after)opts.after(d);
-    close_();if(!t0)toast(st.typ==='exp'?'Расход записан':st.typ==='inc'?'Доход записан':'Перевод записан');
+    done();if(!t0)toast(st.typ==='exp'?'Расход записан':st.typ==='inc'?'Доход записан':'Перевод записан');
   };
   sheet('',draw);
 }
@@ -1678,12 +1680,62 @@ function dynHtml(sel){
 function opsHtml(sel,per,p1,p2){
   const a=sel==='all'?null:accOf(sel);
   const L=myTx().filter(x=>x.data.d>=p1&&x.data.d<=p2&&(!a||x.data.acc===a.id||x.data.to===a.id)).sort((x,y)=>y.data.d.localeCompare(x.data.d)||(y.updated_at||'').localeCompare(x.updated_at||''));
-  let h='<div class="card"><div class="shead"><h3>Операции</h3><span class="sub">'+PERL[per]+'</span></div>';
+  let h='<div class="card"><div class="shead"><div><h3>Операции</h3><span class="sub">'+PERL[per]+'</span></div><button class="lnk" data-act="mall">Все и поиск →</button></div>';
   if(!L.length)return h+'<div class="empty">Пока пусто. Нажми «− Расход», чтобы записать первую трату.</div></div>';
   let cur=null;const lim=L.slice(0,80);
   lim.forEach(x=>{if(x.data.d!==cur){cur=x.data.d;const tot=L.filter(y=>y.data.d===cur&&y.data.t==='exp').reduce((s,y)=>s+y.data.a,0);h+='<div class="dayh"><span>'+dayRel(cur)+'</span><span>'+(tot?'−'+fmt(tot):'')+'</span></div>'}h+=txRow(x,x.owner!==me,false)});
-  if(L.length>lim.length)h+='<div class="sub" style="margin-top:8px">Показаны последние 80 из '+L.length+'.</div>';
+  if(L.length>lim.length)h+='<div class="sub" style="margin-top:8px">Показаны последние 80 из '+L.length+'. <button class="lnk" data-act="mall">Открыть все</button></div>';
   return h+'</div>';
+}
+/* --- все операции: поиск, фильтры, быстрая правка --- */
+const plural=(n,f)=>{const a=Math.abs(n)%100,b=a%10;return a>10&&a<20?f[2]:b===1?f[0]:b>1&&b<5?f[1]:f[2]};
+let opsSt=null;
+function opsAll(st0){
+  const st=opsSt=Object.assign({q:'',src:'all',typ:'all',acc:'all',n:60,open:'',top:0},opsSt||{},st0||{});
+  if(st.acc!=='all'&&!accOf(st.acc))st.acc='all';
+  const srcOf=t=>t.data.src==='stmt'?'stmt':t.data.src==='tg'?'tg':'hand';
+  const flt=()=>{const w=st.q.toLowerCase().trim(),wn=w.replace(/[\s₸]/g,'').replace(',','.'),isN=/^\d+(\.\d*)?$/.test(wn);
+    return myTx().filter(t=>{const d=t.data;
+      if(st.src!=='all'&&srcOf(t)!==st.src)return false;
+      if(st.typ==='q'){if(d.cat!=='Другое'||(d.t!=='exp'&&d.t!=='inc'))return false}else if(st.typ!=='all'&&d.t!==st.typ)return false;
+      if(st.acc!=='all'&&d.acc!==st.acc&&d.to!==st.acc)return false;
+      if(w&&!((d.note||'')+' '+(d.cat||'')+' '+accName(d.acc)+' '+accName(d.to)).toLowerCase().includes(w)&&!(isN&&String(d.a).includes(wn)))return false;
+      return true}).sort((x,y)=>y.data.d.localeCompare(x.data.d)||(y.updated_at||'').localeCompare(x.updated_at||''))};
+  const row=t=>{const d=t.data,tr=d.t==='tr',adj=d.t==='adj',pos=!tr&&d.t!=='exp'&&d.a>=0,can=t.owner===me&&!adj,sr=srcOf(t);
+    const title=adj?'Корректировка баланса':d.note||(tr?'Перевод':d.cat);
+    const sub=[tr?accName(d.acc)+' → '+accName(d.to):adj?'':d.note?d.cat:'',!tr&&accOf(d.acc)?accName(d.acc):'',d.fx&&d.fx.a?String(d.fx.a).replace('.',',')+' '+(FXSYM[d.fx.c]||d.fx.c):'',sr==='stmt'?'📄 выписка':sr==='tg'?'🤖 бот':'',t.owner!==me?nameOf(t.owner):''].filter(Boolean).map(esc).join(' · ');
+    let h='<div class="item"><div class="ico">'+(adj?'⚖️':tr?'⇄':catIco(d.cat))+'</div><div class="nm" '+(can?'data-o="'+t.id+'"':'style="cursor:default"')+'><div class="t">'+esc(title)+'</div>'+(sub?'<div class="s">'+sub+'</div>':'')+'</div><div class="amt '+(pos?'pos':'')+'">'+(tr?'':pos?'+':'−')+fmt(Math.abs(d.a))+'</div></div>';
+    if(can&&st.open===t.id)h+='<div style="padding-bottom:10px">'+(tr?'':'<div class="sub" style="margin-bottom:4px">Категория:</div><div class="hscroll">'+(d.t==='inc'?INC_CATS:EXP_CATS).map(([n,i])=>'<button class="chip'+(d.cat===n?' on':'')+'" data-c="'+esc(n)+'" style="flex:none">'+i+' '+esc(n)+'</button>').join('')+'</div>')+'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px"><button class="chip" data-e="'+t.id+'">✎ Изменить сумму, дату, название</button><button class="chip" data-rm="'+t.id+'" style="color:var(--r)">🗑 Удалить</button></div></div>';
+    return h};
+  const setCat=(t,cat)=>{const old=t.data.cat,m=(t.data.note||'').toLowerCase().trim();if(cat===old)return;
+    render.hold=true;put(t.id,'tx',t.owner,Object.assign({},t.data,{cat}));
+    // та же категория — всем таким же операциям (то же название, та же старая категория)
+    let n=0;if(m){all('tx').forEach(x=>{if(x.id!==t.id&&x.owner===me&&x.data.t===t.data.t&&x.data.cat===old&&(x.data.note||'').toLowerCase().trim()===m){put(x.id,'tx',x.owner,Object.assign({},x.data,{cat}));n++}});rememberCat(t.data.note,cat,t.data.acc,t.data.bud)}
+    render.hold=false;render();toast(n?'Категория «'+cat+'» — и ещё у '+n+' таких же':'Категория изменена')};
+  sheet('<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><h3 style="margin:0;flex:1">📋 Все операции</h3><button class="ibtn" id="oX" style="background:var(--card2);width:36px;height:36px">✕</button></div><div class="fld" style="margin-bottom:8px"><input id="oQ" type="search" placeholder="Поиск: магазин, категория или сумма" value="'+esc(st.q)+'"></div><div id="oF"></div><div id="oL"></div>',s=>{
+    const chipRow=(key,list)=>'<div class="hscroll">'+list.map(([k,l])=>'<button class="chip'+(st[key]===k?' on':'')+'" data-f="'+key+'" data-k="'+esc(k)+'" style="flex:none">'+esc(l)+'</button>').join('')+'</div>';
+    const drawF=()=>{const T=myTx(),A=accts(),has=k=>T.some(t=>srcOf(t)===k);let h='';
+      if(has('stmt')||has('tg')||st.src!=='all')h+=chipRow('src',[['all','Все'],['stmt','📄 Из выписок'],['hand','✍️ Вручную']].concat(has('tg')||st.src==='tg'?[['tg','🤖 Из Telegram']]:[]));
+      h+=chipRow('typ',[['all','Все виды'],['exp','↗ Расходы'],['inc','↙ Доходы'],['tr','⇄ Переводы'],['q','❓ Без категории']]);
+      if(A.length>1)h+=chipRow('acc',[['all','Все счета']].concat(A.map(a=>[a.id,(a.data.emo||'💳')+' '+a.data.name])));
+      q(s,'oF').innerHTML=h;
+      s.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{st[b.dataset.f]=b.dataset.k;st.n=60;st.open='';drawF();drawL()})};
+    const drawL=()=>{const L=flt(),lim=L.slice(0,st.n),sum=k=>L.filter(t=>t.data.t===k).reduce((a,t)=>a+t.data.a,0),e=sum('exp'),i=sum('inc');
+      let h='<div class="sub" style="margin:4px 0 2px">'+L.length+' '+plural(L.length,['операция','операции','операций'])+(e?' · расходы −'+fmt(e):'')+(i?' · доходы +'+fmt(i):'')+'</div>';
+      if(!L.length)h+='<div class="empty" style="padding:14px 0">'+(myTx().length?'Ничего не нашлось. Попробуй убрать фильтры.':'Операций пока нет. Запиши расход или загрузи выписку.')+'</div>';
+      else h+='<div class="sub" style="margin-bottom:4px">Нажми на операцию, чтобы поменять категорию или исправить.</div>';
+      let cur=null;lim.forEach(t=>{if(t.data.d!==cur){cur=t.data.d;const tot=L.filter(y=>y.data.d===cur&&y.data.t==='exp').reduce((a,y)=>a+y.data.a,0);h+='<div class="dayh"><span>'+dayRel(cur)+(cur.slice(0,4)!==todayKey().slice(0,4)?' '+cur.slice(0,4):'')+'</span><span>'+(tot?'−'+fmt(tot):'')+'</span></div>'}h+=row(t)});
+      if(L.length>lim.length)h+='<button class="btn sec" id="oM" style="margin-top:10px">Показать ещё · осталось '+(L.length-lim.length)+'</button>';
+      q(s,'oL').innerHTML=h;
+      s.querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>{st.open=st.open===b.dataset.o?'':b.dataset.o;drawL()});
+      s.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{const t=get(st.open);if(t)setCat(t,b.dataset.c);drawL()});
+      s.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>{st.top=s.scrollTop;txForm(get(b.dataset.e),{back:()=>opsAll()})});
+      s.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{if(confirm('Удалить операцию?')){del(b.dataset.rm);st.open='';drawL()}});
+      if(q(s,'oM'))q(s,'oM').onclick=()=>{st.n+=100;drawL()}};
+    q(s,'oX').onclick=close_;
+    q(s,'oQ').oninput=e=>{st.q=e.target.value;st.n=60;st.open='';drawL()};
+    drawF();drawL();s.scrollTop=st.top||0;st.top=0;
+  });
 }
 function goalsHtml(){
   const G=all('goal').filter(g=>g.owner===me||g.owner==='both');
@@ -1735,7 +1787,7 @@ function moneyTab(){
       (ibx.length>8?'<div class="sub">и ещё '+(ibx.length-8)+'</div>':'')+'<div class="sub" style="margin-top:8px">Нажми на оплату — выбери счёт, бюджет и категорию.</div></div>'}
   h+=deckHtml(A,sel,per,p1,p2);
   h+='<div class="seg">'+['m','d','a'].map(k=>'<button class="'+(per===k?'on':'')+'" data-act="mper" data-k="'+k+'">'+PERL[k]+'</button>').join('')+'</div>';
-  h+='<div class="qbtns"><button class="p" data-act="mexp">− Расход</button><button data-act="minc">+ Доход</button><button data-act="mtr">⇄ Перевод</button></div><button class="btn sec" data-act="mstmt" style="background:var(--card)">📄 Загрузить выписку Kaspi / Freedom</button><div style="text-align:center;margin-top:-4px"><button class="lnk" data-act="mshare" style="font-size:14px">📲 Отправлять выписку прямо из банка через «Поделиться»</button></div>';
+  h+='<div class="qbtns"><button class="p" data-act="mexp">− Расход</button><button data-act="minc">+ Доход</button><button data-act="mtr">⇄ Перевод</button></div><button class="btn sec" data-act="mall" data-k="all" style="background:var(--card)">📋 Все операции'+(myTx().length?' · '+myTx().length:'')+'</button><button class="btn sec" data-act="mstmt" style="background:var(--card)">📄 Загрузить выписку Kaspi / Freedom</button><div style="text-align:center;margin-top:-4px"><button class="lnk" data-act="mshare" style="font-size:14px">📲 Отправлять выписку прямо из банка через «Поделиться»</button></div>';
   h+=tgHtml()+nextPlanHtml()+depositsHtml()+expectHtml()+buyHtml()+upcomingHtml()+dynHtml(sel)+opsHtml(sel,per,p1,p2)+goalsHtml()+debtsHtml()+capitalHtml();
   h+='<div style="text-align:center"><button class="lnk" data-act="mreset" style="color:var(--mute);font-weight:600">🧹 Начать учёт денег заново'+(pcfg(me).mStart?' · сейчас с '+dLabel(pcfg(me).mStart):'')+'</button></div>';
   if(!ibx.length)h+='<div class="card"><div class="shead" style="margin:0"><div><h3>📥 Новые оплаты</h3><div class="sub">Пуши и SMS банка, выписки, Apple Pay через «Команды»</div></div><button class="lnk" data-act="minbox">Настроить</button></div></div>';
@@ -1754,6 +1806,7 @@ function moneyAct(a,el,id){
     case 'minc':txForm(null,{type:'inc',acc:selAcc});return true;
     case 'mtr':if(accts().length<2){toast('Для перевода нужно два счёта');accForm(null);return true}txForm(null,{type:'tr',acc:selAcc});return true;
     case 'minbox':inboxAdd();return true;
+    case 'mall':opsSt=null;opsAll({acc:el.dataset.k==='all'?'all':selAcc||'all'});return true;
     case 'mstmt':stmtPick();return true;
     case 'mshare':shareHelp();return true;
     case 'mreset':moneyReset();return true;
