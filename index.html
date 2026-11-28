@@ -794,17 +794,35 @@ function normAmt(s){s=String(s||'').replace(/[^\d.,]/g,'');if(!s)return NaN;cons
   else if(c>-1)s=/,\d{1,2}$/.test(s)&&s.split(',').length===2?s.replace(',','.'):s.replace(/,/g,'');
   else if(p>-1&&!(/\.\d{1,2}$/.test(s)&&s.split('.').length===2))s=s.replace(/\./g,'');
   return parseFloat(s)}
-const AMT_CUR=/([+\-−]?)\s?(\d{1,3}(?:[   ]\d{3})+|\d+)(?:[.,](\d{1,2}))?\s?(₸|тг|kzt|тенге)/i;
+const AMT_CUR=/([+\-−]?)\s?(\d{1,3}(?:[ \u00a0\u202f,]\d{3})+|\d+)(?:[.,](\d{1,2}))?\s?(₸|тг|kzt|тенге)/i;
 // сумма в валюте: «2,99 $», «2.99 USD», «$2.99», «USD 2,99»
-const FX_RE=/([+\-−]?)\s?(?:(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d{1,2}))?\s?(\$|usd|€|eur|₽|руб\.?|rub|¥|cny|юан\w*|£|gbp)|(\$|usd|€|eur|₽|rub|¥|cny|£|gbp)\s?(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d{1,2}))?)/i;
+const FX_RE=/([+\-−]?)\s?(?:(\d{1,3}(?:[ \u00a0\u202f,]\d{3})+|\d+)(?:[.,](\d{1,2}))?\s?(\$|usd|€|eur|₽|руб\.?|rub|¥|cny|юан\w*|£|gbp)|(\$|usd|€|eur|₽|rub|¥|cny|£|gbp)\s?(\d{1,3}(?:[ \u00a0\u202f,]\d{3})+|\d+)(?:[.,](\d{1,2}))?)/i;
 const fxNum=f=>parseFloat((f[2]||f[6]).replace(/\D/g,'')+((f[3]||f[7])?'.'+(f[3]||f[7]):''));
 const fxCode=f=>{const c=(f[4]||f[5]).toLowerCase();return /\$|usd/.test(c)?'USD':/€|eur/.test(c)?'EUR':/₽|руб|rub/.test(c)?'RUB':/¥|cny|юан/.test(c)?'CNY':'GBP'};
 const FXSYM={USD:'$',EUR:'€',RUB:'₽',CNY:'¥',GBP:'£'};
-const AMT_DEC=/([+\-−]?)\s?(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)[.,](\d{2})(?!\d)/;
+const AMT_DEC=/([+\-−]?)\s?(\d{1,3}(?:[ \u00a0\u202f,]\d{3})+|\d+)[.,](\d{2})(?!\d)/;
 const DATE_ANY=/\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b/g;
 const DATE_START=/^(?:\d{1,4}[\s.)]+)?(?:\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{4}-\d{2}-\d{2})\b/;
 const SUMMARY=/остаток|доступно на|итого|всего за|за период/i;
-const AMT_ANY=/([+\-−]?)\s?(\d{1,3}(?:[   ]\d{3})+|\d{2,})(?:[.,](\d{1,2}))?/;
+const AMT_ANY=/([+\-−]?)\s?(\d{1,3}(?:[ \u00a0\u202f,]\d{3})+|\d{2,})(?:[.,](\d{1,2}))?/;
+// Freedom: «28.11.2026 -1,350.00 ₸ KZT Покупка IP JAMALOVA ASTANA KZ»
+const FRD=/^(\d{2})\.(\d{2})\.(\d{4}) ([+\-−]?)(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?) ?(?:₸|\$|€|₽|¥|£) (KZT|USD|EUR|RUB|CNY|GBP)\b ?(.*)$/;
+const FRD_OP=/^(покупка|перевод|пополнение|плат[её]ж по кредиту|плат[её]ж|снятие|погашение|овердрафт|возврат|другое|сумма в обработке)(?:\s+|$)/i;
+function frdRow(f,raw){
+  const n=parseFloat(f[5].replace(/,/g,'')),c=f[6],inc=f[4]==='+';if(!(n>0))return null;
+  let det=f[7].trim(),opw='';const om=FRD_OP.exec(det);if(om){opw=om[1].toLowerCase();det=det.slice(om[0].length).trim()}
+  const own=/(перевод|при[её]м) вклада по договору|вкладчик/i.test(det);
+  let m;
+  if(own)m=inc?'Со своего вклада':'На свой вклад';
+  else if(/из другого банка/i.test(det))m='Пополнение из другого банка'+(/CASPKZKA/.test(det)?' (Kaspi)':'');
+  else if(/перевод валюты freedom/i.test(det))m='Перевод валюты Freedom';
+  else m=det.replace(/безвозмездный перевод/gi,' ').replace(/комиссия:.*$/i,' ').replace(/\s+/g,' ').trim().replace(/\s+\.$/,'').replace(/^[\s.,]+|[\s,]+$/g,'').replace(/([^\s.]{3,})\.$/,'$1');
+  const op=opw==='снятие'?'cash':inc?'in':opw==='перевод'?'tr':'buy';
+  if(!m)m=inc?'Пополнение':op==='cash'?'Снятие наличных':op==='tr'?'Перевод':'Оплата';
+  const r={a:c==='KZT'?n:0,fx:c==='KZT'?null:{a:n,c},m:m.slice(0,60),d:f[3]+'-'+f[2]+'-'+f[1],time:'',t:inc?'inc':'exp',op,raw,frd:true};
+  if(own)r.own=inc?'со своего вклада — это не доход':'на свой вклад — это не расход';
+  return r;
+}
 function parseBank(text,stmt){
   const out=[];out.skipped=[];
   let lines=String(text||'').split(/\r?\n/).map(l=>l.replace(/\s+/g,' ').trim()).filter(Boolean);
@@ -815,6 +833,7 @@ function parseBank(text,stmt){
   const used=new Set();
   lines.forEach((l,li)=>{
     if(used.has(li))return;
+    const fr=FRD.exec(l);if(fr){const r=frdRow(fr,l);if(r)out.push(r);return}
     // в выписке строка операции начинается с даты; шапку и итоги пропускаем
     if(stmt&&(!DATE_START.test(l)||SUMMARY.test(l))){if(hasAmt(l))out.skipped.push(l);return}
     let d=todayKey(),time='';
@@ -840,6 +859,12 @@ function parseBank(text,stmt){
     const mer=l2.replace(m[0],' ').replace(fm?fm[0]:'\u0000',' ').replace(/[$€₽¥£]|\b(usd|eur|rub|cny|gbp|try|aed|kgs|uzs)\b|руб\.?|юан\w*/gi,' ').replace(/покупк[аи]|оплата|списание|плат[её]ж[и]?|пополнени[яе]|поступлени[яе]|зачислени[яе]|переводы|сняти[яе]|разное|успешно|kaspi gold|карта|card|\bkzt\b|₸/gi,' ').replace(/\(\s*\)/g,' ').replace(/[;|\t"]+/g,' ').replace(/^[\s,.:\-—+]+|[\s,.:\-—]+$/g,'').replace(/\s+/g,' ').trim();
     out.push({a:a||0,fx,m:(mer||(op==='cash'?'Снятие наличных':'Оплата')).slice(0,60),d,time,t:inc?'inc':'exp',op,raw:l});
   });
+  if(out.some(r=>r.frd)){
+    out.skipped=out.skipped.filter(l=>DATE_START.test(l)); // шапку и итоги Freedom не показываем как «непонятые»
+    // пополнение со своего же счёта в другом банке («ФИО: Б. С.» = владелец выписки) — не доход
+    const U='[А-ЯЁӘІҢҒҮҰҚӨҺ]',hm=String(text).match(new RegExp('за период[^\\n]*\\n\\s*('+U+')'+U+'+ ('+U+')'+U+'+\\s*\\n'))||String(text).match(new RegExp('Вкладчик:\\s*('+U+')\\S*\\s+('+U+')'));
+    if(hm){const re=new RegExp('ФИО:\\s*'+hm[1]+'\\.\\s*'+hm[2]+'\\.');out.forEach(r=>{if(r.frd&&r.t==='inc'&&!r.own&&re.test(r.raw)){r.own='со своего счёта в другом банке — это не доход';r.m='Со своего счёта'+(/CASPKZKA/.test(r.raw)?' в Kaspi':' в другом банке')}})}
+  }
   return out;
 }
 /* ====== выписка Kaspi / Freedom: чтение PDF и авторазбор ====== */
@@ -847,13 +872,38 @@ const PDFJS='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
 let pdfjs=null;
 async function pdfLines(file){
   if(!pdfjs){pdfjs=await import(PDFJS+'pdf.min.mjs');pdfjs.GlobalWorkerOptions.workerSrc=PDFJS+'pdf.worker.min.mjs'}
-  const doc=await pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise,out=[];
+  const doc=await pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise,out=[];let carry=[];
   for(let i=1;i<=doc.numPages;i++){
-    const tc=await (await doc.getPage(i)).getTextContent(),rows=[];
-    tc.items.forEach(it=>{if(!it.str||!it.str.trim())return;const y=it.transform[5],x=it.transform[4];let r=rows.find(r=>Math.abs(r.y-y)<3);if(!r){r={y,c:[]};rows.push(r)}r.c.push([x,it.str])});
-    rows.sort((a,b)=>b.y-a.y).forEach(r=>out.push(r.c.sort((a,b)=>a[0]-b[0]).map(c=>c[1]).join(' ')));
+    const tc=await (await doc.getPage(i)).getTextContent(),its=[];
+    tc.items.forEach(it=>{if(it.str&&it.str.trim())its.push({x:it.transform[4],y:it.transform[5],h:it.height,s:it.str})});
+    const t=frdTable(its,carry);
+    if(t){out.push(...pdfRows(t.head),...t.lines);carry=t.carry}else out.push(...pdfRows(its));
   }
   return out;
+}
+function pdfRows(its){const rows=[];its.forEach(it=>{let r=rows.find(r=>Math.abs(r.y-it.y)<3);if(!r){r={y:it.y,c:[]};rows.push(r)}r.c.push(it)});
+  return rows.sort((a,b)=>b.y-a.y).map(r=>r.c.sort((a,b)=>a.x-b.x).map(c=>c.s).join(' '))}
+// Freedom: таблица «Дата | Сумма | Валюта | Операция | Детали». Детали переносятся на строки выше и ниже даты,
+// поэтому каждую операцию собираем в одну строку по координатам: внутри операции строки идут плотно, между операциями — зазор.
+// carry — начало операции, разорванной между страницами.
+function frdTable(its,carry){
+  const hd=its.find(a=>a.s.trim()==='Дата'&&['Сумма','Детали'].every(w=>its.some(b=>b.s.trim()===w&&Math.abs(b.y-a.y)<3)));
+  if(!hd)return null;
+  const sm=its.find(b=>b.s.trim()==='Сумма'&&Math.abs(b.y-hd.y)<3),xMax=(hd.x+sm.x)/2;
+  const body=its.filter(a=>a.y<hd.y-3&&!/Подлинность справки|просканировав QR|bankffin\.kz/i.test(a.s)).sort((a,b)=>b.y-a.y);
+  const isD=a=>a.x<xMax&&/^\d{2}\.\d{2}\.\d{4}$/.test(a.s.trim());
+  if(!body.some(isD))return null;
+  const gap=1.8*(hd.h||9),gs=[];
+  body.forEach((a,i)=>{if(!i||body[i-1].y-a.y>gap)gs.push([]);gs[gs.length-1].push(a)});
+  const rows=[];let tail=[];
+  gs.forEach(g=>{const ds=g.filter(isD);
+    if(!ds.length){if(rows.length)tail=tail.concat(g);else (carry=carry||[]).push(...g);return}
+    if(tail.length){rows[rows.length-1].push(...tail);tail=[]} // кусок между двумя датами — к операции выше
+    if(ds.length===1){rows.push(g);return}
+    const rs=ds.map(d=>[d]);g.forEach(a=>{if(isD(a))return;let k=0;ds.forEach((d,j)=>{if(Math.abs(d.y-a.y)<Math.abs(ds[k].y-a.y))k=j});rs[k].push(a)});rows.push(...rs)});
+  (carry||[]).forEach(a=>rows[0].push({x:a.x,y:a.y+1e4,s:a.s}));
+  const lines=rows.map(r=>r.sort((a,b)=>Math.abs(a.x-b.x)<4?b.y-a.y:a.x-b.x).map(a=>a.s).join(' '));
+  return{head:its.filter(a=>a.y>=hd.y-3),lines,carry:tail}; // tail — ниже последней даты: продолжится на следующей странице
 }
 const CAT_RULES=[
   [/wildberries|ozon|kaspi ?магазин|kaspi ?shop|aliexpress|temu|pinduoduo|taobao|shein|amazon|ebay|alibaba/i,'Дом и быт'],
@@ -861,13 +911,13 @@ const CAT_RULES=[
   [/yandex ?go|yandex\.go|яндекс ?go|yandex ?taxi|uber|indrive|такси|taxi|onay|автобус|bolt/i,'Такси и транспорт'],
   [/coffee|кофе|starbucks|caffeine|zebra|costa|travelers/i,'Кофе'],
   [/азс|helios|sinooil|sinoil|qazaq ?oil|gazprom|газпром|petrol|compass|бензин|топливо|kmg|lukoil|лукойл/i,'Бензин'],
-  [/magnum|small|galmart|anvar|анвар|toimart|metro cash|супермаркет|продукт|market|маркет|fix ?price|interfood|ramstore|minimarket|арзан/i,'Продукты'],
-  [/kfc|mcdonald|burger|pizza|пицц|dodo|додо|salam bro|lanzhou|кафе|cafe|ресторан|restaurant|bistro|бистро|шаурм|donerci|tanuki|kebab|grill|столов|sushi|суши/i,'Кафе и рестораны'],
+  [/magnum|small|galmart|anvar|анвар|toimart|metro cash|супермаркет|продукт|magazin|market|маркет|fix ?price|interfood|ramstore|minimarket|арзан/i,'Продукты'],
+  [/kfc|mcdonald|burger|pizza|пицц|dodo|додо|salam bro|lanzhou|кафе|cafe|kafe|popeyes|ресторан|restaurant|restour|bistro|бистро|шаурм|donerci|tanuki|kebab|grill|столов|sushi|суши/i,'Кафе и рестораны'],
   [/beeline|kcell|activ|tele2|altel|kazakhtelecom|казахтелеком|internet|интернет-провайдер/i,'Связь и интернет'],
-  [/netflix|spotify|apple\.com|itunes|icloud|google|youtube|yandex ?plus|яндекс ?плюс|kinopoisk|ivi|chatgpt|openai|подписк/i,'Подписки'],
+  [/netflix|spotify|apple\.com|itunes|icloud|google|youtube|yandex ?plus|яндекс ?плюс|kinopoisk|ivi|chatgpt|openai|anthropic|claude|подписк/i,'Подписки'],
   [/аптек|apteka|pharm|europharma|biosfera|клиник|clinic|стомат|dental|invitro|олимп|медцентр|hospital/i,'Здоровье и аптека'],
   [/zara|waikiki|bershka|h&m|mango|adidas|nike|defacto|colin|одежд|обув|pull&bear|stradivarius|massimo|uniqlo|lamoda/i,'Одежда и обувь'],
-  [/technodom|технодом|sulpak|сулпак|мечта|mechta|alser|white wind|i-?store|apple store|samsung/i,'Техника'],
+  [/technodom|технодом|sulpak|сулпак|мечта|mechta|alser|white wind|beliy veter|i-?store|apple store|samsung/i,'Техника'],
   [/салон|barber|барбер|beauty|красот|летуаль|etoile|золотое яблоко|cosmetic|маникюр|nail/i,'Красота и уход'],
   [/kinopark|кинопарк|chaplin|чаплин|кинотеатр|cinema|боулинг|bowling|steam|playstation|ticketon|kassir|концерт/i,'Развлечения'],
   [/fitness|фитнес|спортзал|gym|invictus|decathlon|бассейн/i,'Спорт'],
@@ -898,7 +948,8 @@ async function stmtImport(file){
   let rows=parseBank(text,true);if(!rows.length)rows=parseBank(text);
   if(!rows.length){toast('Не нашёл операций в файле');return}
   const am=text.match(/доступно\s+на\s+\S+\s+([+\-−]?\s?\d[\d   ]*(?:[.,]\d{1,2})?)\s*(₸|kzt|тг)/i);
-  const avail=am?(/[-−]/.test(am[1])?-1:1)*normAmt(am[1]):null;
+  const am2=!am&&text.match(/\bKZ[0-9A-Z]{18}\s+KZT\s+([+\-−]?\s?\d[\d ,.]*?)\s?₸/); // Freedom: «KZ91… KZT 12,675.77 ₸»
+  const avail=am?(/[-−]/.test(am[1])?-1:1)*normAmt(am[1]):am2?(/[-−]/.test(am2[1])?-1:1)*normAmt(am2[1]):null;
   // курс: сначала из самой выписки (где есть и ₸, и валюта), иначе — текущий курс из интернета
   const rates={},need=[...new Set(rows.filter(r=>r.fx&&!r.a).map(r=>r.fx.c))];
   rows.forEach(r=>{if(r.fx&&!r.a)r.conv=true});
@@ -916,6 +967,8 @@ function stmtPreview(rows,bank,avail,skipped,rates){
   sortAll();rows.forEach(r=>{r.on=true;r.why=''});
   // до начала учёта — не берём
   const ms=pcfg(me).mStart||'';if(ms)rows.forEach(r=>{if(r.d<ms){r.on=false;r.why='до начала учёта ('+dLabel(ms)+')'}});
+  // переводы на свой вклад и обратно — не доход и не расход
+  rows.forEach(r=>{if(r.on&&r.own){r.on=false;r.why=r.own}});
   // транзит: деньги пришли и в течение 2 дней ушли переводом той же суммой — не учитываем ни то, ни другое
   const taken=new Set();
   rows.forEach((r,i)=>{if(!r.on||r.t!=='inc')return;
@@ -926,23 +979,26 @@ function stmtPreview(rows,bank,avail,skipped,rates){
     const top=s.scrollTop;
     // дубли и исправления: каждая уже записанная операция «засчитывается» только одной строке выписки
     const pool=new Set(),TX=acc==='new'?[]:all('tx').filter(t=>t.data.acc===acc);
-    rows.forEach(r=>{r.dup=false;r.fixId='';
+    // раньше «1,350.00 ₸» записывалось как 350 ₸ с названием «1, …» — такие записи исправляем на месте
+    const cut=t=>t.data.src==='stmt'&&/^\d{1,3}(,|$)/.test(t.data.note||'');
+    rows.forEach(r=>{r.dup=false;r.fixId='';r.bad=false;
       const same=t=>t.data.d===r.d&&(t.data.t==='tr')===!!r.tr&&(t.data.t==='tr'||t.data.t===r.t);
-      let t=TX.find(t=>!pool.has(t.id)&&same(t)&&(r.fx&&t.data.fx?t.data.fx.c===r.fx.c&&Math.abs(t.data.fx.a-r.fx.a)<.01:Math.abs(t.data.a-r.a)<.01));
+      let t=TX.find(t=>!pool.has(t.id)&&!cut(t)&&same(t)&&(r.fx&&t.data.fx?t.data.fx.c===r.fx.c&&Math.abs(t.data.fx.a-r.fx.a)<.01:Math.abs(t.data.a-r.a)<.01));
       if(t){pool.add(t.id);r.dup=true;return}
       // раньше валютная покупка записалась суммой в долларах — исправим её
       if(r.fx){t=TX.find(t=>!pool.has(t.id)&&same(t)&&!t.data.fx&&Math.abs(t.data.a-r.fx.a)<.011);if(t){pool.add(t.id);r.fixId=t.id}}
+      else if(r.a>=1000){const hi=new RegExp('^'+Math.floor(r.a/1000)+'(,|$)');t=TX.find(t=>!pool.has(t.id)&&cut(t)&&t.data.d===r.d&&t.data.t!=='tr'&&Math.abs(t.data.a-r.a%1000)<.011&&hi.test(t.data.note));if(t){pool.add(t.id);r.fixId=t.id;r.bad=true}}
     });
-    const act=rows.filter(r=>r.on&&!r.dup),fixes=act.filter(r=>r.fixId).length,noRate=act.filter(r=>r.conv&&!r.a).length,guess=act.filter(r=>r.guess).length,dups=rows.filter(r=>r.dup).length;
+    const act=rows.filter(r=>r.on&&!r.dup),fixes=act.filter(r=>r.fixId&&!r.bad).length,bads=rows.filter(r=>r.bad&&!r.dup).length,noRate=act.filter(r=>r.conv&&!r.a).length,guess=act.filter(r=>r.guess).length,dups=rows.filter(r=>r.dup).length;
     let h='<h3>📄 Выписка'+(bank?' '+bank:'')+'</h3><div class="sub">'+rows.length+' операций · '+dLabel(ds[0])+' — '+dLabel(ds[ds.length-1])+'</div>';
     h+='<div class="mlab">На какой счёт</div><div class="hscroll">'+A.map(a=>'<button class="macc'+(acc===a.id?' on':'')+'" data-acc="'+a.id+'" style="background:'+accCol(a)+'">'+esc(a.data.emo||'💳')+' '+esc(a.data.name)+'<small>'+fmt(accBal(a.id))+'</small></button>').join('')+'<button class="macc new'+(acc==='new'?' on':'')+'" data-acc="new" style="'+(acc==='new'?'border-style:solid;border-color:var(--text)':'')+'">+ '+esc(newName)+'<small>новый счёт</small></button></div>';
     h+='<div class="fld" style="margin-top:8px"><label>Сколько сейчас на этой карте по данным банка, ₸</label><input id="bb" '+NUM+' value="'+esc(bal)+'" placeholder="посмотри в приложении банка"><div class="sub" style="margin-top:4px">'+(avail!=null?'Взял из выписки. ':'')+'Баланс счёта выставится ровно таким. Пусто — посчитается по операциям.</div></div>';
     fxCur.forEach(c=>{h+='<div class="fld"><label>Курс '+FXSYM[c]+' '+c+' → ₸ (для покупок, где в выписке нет суммы в тенге)</label><input data-rate="'+c+'" '+NUM+' value="'+(rates[c]?String(rates[c]).replace('.',','):'')+'" placeholder="например 520"></div>'});
     if(noRate)h+='<div class="sub over" style="margin-bottom:6px">Укажи курс, чтобы пересчитать '+noRate+' валютных покупок в тенге.</div>';
-    h+='<div class="sub" style="margin:4px 0 8px">Все '+act.length+' операций будут записаны на счёт.'+(fixes?' 🔧 Исправлю суммы у '+fixes+' валютных покупок, записанных раньше в долларах.':'')+(guess?' ❓ Не узнал магазин у '+guess+' — запишу как «Другое», можно поменять сейчас или потом.':'')+(dups?' Уже записаны раньше: '+dups+' (пропущу).':'')+' Нажми на операцию, чтобы сменить категорию.</div>';
+    h+='<div class="sub" style="margin:4px 0 8px">Все '+act.length+' операций будут записаны на счёт.'+(fixes?' 🔧 Исправлю суммы у '+fixes+' валютных покупок, записанных раньше в долларах.':'')+(bads?' 🔧 Исправлю '+bads+' операций, записанных раньше с обрезанной суммой.':'')+(guess?' ❓ Не узнал магазин у '+guess+' — запишу как «Другое», можно поменять сейчас или потом.':'')+(dups?' Уже записаны раньше: '+dups+' (пропущу).':'')+' Нажми на операцию, чтобы сменить категорию.</div>';
     if(skipped.length)h+='<details style="margin-bottom:8px"><summary class="sub" style="cursor:pointer">⚠️ Строк с суммами, которые я не понял: '+skipped.length+' (нажми, чтобы посмотреть)</summary><div class="sub" style="white-space:pre-wrap;font-size:12px;margin-top:6px;max-height:200px;overflow:auto;background:var(--card2);border-radius:10px;padding:8px">'+esc(skipped.slice(0,60).join('\n'))+'</div></details>';
     h+='<div>'+rows.map((r,i)=>{const cats=r.t==='inc'?INC_CATS:EXP_CATS;
-      return '<div class="item" style="'+(r.dup||!r.on?'opacity:.45':'')+'"><button class="chk'+(r.on&&!r.dup?' on':'')+'" data-on="'+i+'" '+(r.dup?'disabled':'')+'></button><div class="ico">'+(r.tr?'⇄':r.guess?'❓':catIco(r.cat))+'</div><div class="nm" data-op="'+i+'"><div class="t">'+esc(r.m)+'</div><div class="s">'+dLabel(r.d)+' · '+(!r.dup&&!r.on&&r.why?'<b>'+esc(r.why)+'</b>':r.dup?'уже есть':r.tr?'перевод → '+esc(accName(r.to)):r.guess?'<span class="over">❓ Другое</span>':esc(r.cat||''))+(r.fx?' · '+String(r.fx.a).replace('.',',')+' '+FXSYM[r.fx.c]+(r.conv?' по курсу':''):'')+(r.fixId?' · 🔧 исправлю':'')+'</div></div><div class="amt'+(r.t==='inc'?' pos':'')+'">'+(r.t==='inc'?'+':'−')+(r.conv&&!r.a?'?':fmt(r.a))+'</div></div>'+
+      return '<div class="item" style="'+(r.dup||!r.on?'opacity:.45':'')+'"><button class="chk'+(r.on&&!r.dup?' on':'')+'" data-on="'+i+'" '+(r.dup?'disabled':'')+'></button><div class="ico">'+(r.tr?'⇄':r.guess?'❓':catIco(r.cat))+'</div><div class="nm" data-op="'+i+'"><div class="t">'+esc(r.m)+'</div><div class="s">'+dLabel(r.d)+' · '+(!r.dup&&!r.on&&r.why?'<b>'+esc(r.why)+'</b>':r.dup?'уже есть':r.tr?'перевод → '+esc(accName(r.to)):r.guess?'<span class="over">❓ Другое</span>':esc(r.cat||''))+(r.fx?' · '+String(r.fx.a).replace('.',',')+' '+FXSYM[r.fx.c]+(r.conv?' по курсу':''):'')+(r.fixId&&!r.dup?(r.on?' · 🔧 исправлю':r.bad?' · 🔧 уберу ошибочную запись':''):'')+'</div></div><div class="amt'+(r.t==='inc'?' pos':'')+'">'+(r.t==='inc'?'+':'−')+(r.conv&&!r.a?'?':fmt(r.a))+'</div></div>'+
         (open===i?'<div class="hscroll" style="padding-bottom:10px">'+cats.map(([n,ic])=>'<button class="chip'+(r.cat===n?' on':'')+'" data-pc="'+i+'" data-c="'+esc(n)+'">'+ic+' '+esc(n)+'</button>').join('')+'</div>':'')}).join('')+'</div>';
     h+='<div style="position:sticky;bottom:0;background:var(--card);padding-top:10px"><button class="btn" id="ok">Записать '+act.length+'</button></div>';
     s.innerHTML=h;s.scrollTop=top;
@@ -966,6 +1022,7 @@ function stmtPreview(rows,bank,avail,skipped,rates){
         // если эта операция раньше попала в «Новые оплаты» — убираем её оттуда
         ibx.filter(i=>!i.gone&&i.data.d===r.d&&Math.abs(i.data.a-r.a)<.01).forEach(i=>{i.gone=1;del(i.id);u++});
       });
+      rows.forEach(r=>{if(r.bad&&r.fixId&&!r.on&&!r.dup&&get(r.fixId))del(r.fixId)}); // обрезанная запись операции, которую не учитываем
       const bv=num(bal);if(isFinite(bv)){const a=get(id);put(id,'acct',a.owner,Object.assign({},a.data,{start:(+a.data.start||0)+bv-accBal(id)}))}
       render.hold=false;LS.set('accSel',id);close_();render();
       toast('Записано '+n+(u?', убрал из «Новых оплат» '+u:'')+(isFinite(num(bal))?' · баланс '+fmt(num(bal)):''));
