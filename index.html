@@ -1002,6 +1002,131 @@ function shareHelp(){
     '<div class="sub" style="margin-top:12px">Ссылка откроется в Safari. В первый раз войди там в тот же аккаунт, что и в приложении. Записи сразу появятся и в «Мы» на экране «Домой».</div>',
   s=>{q(s,'fU').value=base;q(s,'cp').onclick=async()=>{try{await navigator.clipboard.writeText(base);toast('Скопировано')}catch(e){q(s,'fU').select();toast('Выдели и скопируй')}}});
 }
+/* ====== 🤖 Telegram-бот: пересылаешь уведомление банка — оно попадает в траты ====== */
+const TG_OP=/^(покупка|оплата|списание|снятие|перевод|плат[её]ж|пополнение|зачисление|поступление|возврат|кэшбэк|cashback)/i;
+const TG_AVAIL=/(?:доступно|остаток|баланс)\s*:?\s*([+\-−]?\s?\d[\d   ]*(?:[.,]\d{1,2})?)\s*(₸|тг|kzt|тенге)?/i;
+const TG_CARD=/(?:списано\s+с|зачислено\s+на|с\s+карты|на\s+карту|карта|счёт|счет)\s*:?\s*([^\n*•·]*?)\s*[*•·]{1,4}\s?(\d{4})/i;
+// текст сообщения → операции: {t,a,fx,m,op,avail,card,last4,raw}
+function parseNotif(text){
+  const lines=String(text||'').replace(/ | /g,' ').split(/\r?\n/).map(l=>l.trim());
+  const kind=l=>TG_CARD.test(l)?'card':TG_AVAIL.test(l)&&!TG_OP.test(l)?'avail':(FX_RE.test(l)||AMT_CUR.test(l)||AMT_ANY.test(l))?'amt':'text';
+  const blocks=[];let cur=[],has=false;const flush=()=>{if(cur.length)blocks.push(cur);cur=[];has=false};
+  lines.forEach(l=>{if(!l)return flush();const k=kind(l);if((TG_OP.test(l)&&cur.length)||(k==='amt'&&has))flush();cur.push(l);if(k==='amt')has=true});flush();
+  const out=[];
+  blocks.forEach(b=>{
+    let s=b.join('\n');const raw=b.join(' ');
+    let avail=null,card='',last4='';
+    const cm=s.match(TG_CARD);if(cm){card=cm[1].trim();last4=cm[2];s=s.replace(cm[0],' ')}
+    const am=s.match(TG_AVAIL);if(am&&!TG_OP.test(am[0])){const v=normAmt(am[1]);if(isFinite(v))avail=(/[-−]/.test(am[1])?-1:1)*v;s=s.replace(am[0],' ')}
+    const f=FX_RE.exec(s),c=AMT_CUR.exec(s);let m=null,fx=null,a=0;
+    if(c&&(!f||c.index<=f.index)){m=c;a=parseFloat(c[2].replace(/\D/g,'')+(c[3]?'.'+c[3]:''))}
+    else if(f){m=f;fx={a:fxNum(f),c:fxCode(f)};if(c)a=parseFloat(c[2].replace(/\D/g,'')+(c[3]?'.'+c[3]:''))}
+    else{const x=AMT_DEC.exec(s)||AMT_ANY.exec(s);if(x){m=x;a=parseFloat(x[2].replace(/\D/g,'')+(x[3]?'.'+x[3]:''))}}
+    if(!m||(!(a>0)&&!(fx&&fx.a>0)))return;
+    const sign=m[1],minus=sign==='-'||sign==='−';
+    const inc=!minus&&(sign==='+'||/пополн|поступ|зачисл|перевод от|получен|возврат|кэшбэк|cashback|зарплат/i.test(raw));
+    const op=/сняти|банкомат|atm/i.test(raw)?'cash':/перевод/i.test(raw)?'tr':inc?'in':'buy';
+    let mer=s.replace(m[0],' ');if(c&&f)mer=mer.replace(c[0],' ').replace(f[0],' ');
+    mer=mer.replace(/покупк[аи]|оплата|списание|плат[её]ж[и]?|пополнени[яе]|поступлени[яе]|зачислени[яе]|перевод[ы]?|сняти[яе]|возврат|успешно|₸|[$€₽¥£]/gi,' ').replace(/[;|\t":]+/g,' ').replace(/^[\s,.\-—+]+|[\s,.\-—]+$/g,'').replace(/\s+/g,' ').trim();
+    out.push({t:inc?'inc':'exp',a,fx,m:(mer||(op==='cash'?'Снятие наличных':op==='tr'?'Перевод':inc?'Пополнение':'Покупка')).slice(0,60),op,avail,card,last4,raw});
+  });
+  return out;
+}
+async function fxRates(){
+  const c=LS.get('fxr',null),t=todayKey();if(c&&c.d===t)return c.r;
+  try{const ctl=new AbortController();setTimeout(()=>ctl.abort(),6000);const j=await (await fetch('https://open.er-api.com/v6/latest/KZT',{signal:ctl.signal})).json(),r={};
+    ['USD','EUR','RUB','CNY','GBP'].forEach(k=>{const x=j&&j.rates&&j.rates[k];if(x)r[k]=Math.round(100/x)/100});
+    if(r.USD){LS.set('fxr',{d:t,r});return r}}catch(e){}
+  return c?c.r:{};
+}
+// записать операцию из уведомления; возвращает строку для ответа бота
+function applyNotif(r,id,when,rates){
+  const A=accts();
+  let acc=(r.last4&&A.find(a=>a.data.last4===r.last4))||(r.card&&A.find(a=>a.data.name.toLowerCase().includes(r.card.toLowerCase())))||null,isNew=false;
+  if(!acc&&(r.last4||r.card)){
+    const aid='acct-c'+(r.last4||uid());
+    put(aid,'acct',me,{name:(r.card||'Карта')+(r.last4?' ••'+r.last4:''),emo:'💳',col:ACOLS[A.length%ACOLS.length],start:0,ord:Date.now(),type:'card',last4:r.last4||''});acc=get(aid);isNew=true}
+  if(!acc){const la=LS.get('lastAcc','');acc=accOf(la)||A.find(a=>accType(a)==='card')||null}
+  const prev=acc?accBal(acc.id):0;let a=r.a,approx=false;
+  if(r.fx&&!(a>0)){
+    const rate=rates[r.fx.c],est=rate?r.fx.a*rate:0,diff=acc&&!isNew&&r.avail!=null?(r.t==='exp'?prev-r.avail:r.avail-prev):0;
+    // точная сумма в ₸ = на сколько изменилось «Доступно»; иначе — по курсу
+    if(diff>0&&(!est||(diff>est*0.8&&diff<est*1.25)))a=Math.round(diff*100)/100;
+    else if(est){a=Math.round(est*100)/100;approx=true}
+    else return{ok:false,line:'⚠️ '+r.m+': не смог узнать курс '+r.fx.c+', пришли позже или напиши сумму в тенге'};
+  }
+  const s=autoSort(r,acc?acc.id:'');
+  put(id,'tx',me,{fx:r.fx||null,t:s.tr?'tr':r.t,a,cat:s.tr?'Перевод':(s.cat||'Другое'),note:r.m,d:when.d,time:when.time,shared:false,acc:acc?acc.id:'',to:s.tr?s.to:'',bud:'',src:'tg'});
+  if(acc&&r.avail!=null){const cur=get(acc.id);put(acc.id,'acct',cur.owner,Object.assign({},cur.data,{start:(+cur.data.start||0)+r.avail-accBal(acc.id)}))}
+  const fa=n=>Math.round(n).toLocaleString('ru-RU').replace(/ | /g,' ');
+  return{ok:true,line:'✅ '+r.m+': '+(r.t==='inc'?'+':'−')+(r.fx?String(r.fx.a).replace('.',',')+' '+FXSYM[r.fx.c]+(approx?' ≈ ':' = '):'')+fa(a)+' ₸ · '+(s.tr?'перевод на «'+accName(s.to)+'»':s.cat||'Другое')+(acc?' · '+acc.data.name+(r.avail!=null?' (доступно '+fa(r.avail)+' ₸)':''):'')};
+}
+const tgCfg=()=>((get('tgcfg-'+me)||{}).data)||{};
+const tgSave=d=>put('tgcfg-'+me,'tgcfg',me,d);
+async function tgApi(token,method,body){
+  const r=await fetch('https://api.telegram.org/bot'+token+'/'+method,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);
+  return r.json();
+}
+const TG_HELP='Привет! Я записываю траты в приложение «Мы».\n\nСкопируй уведомление банка и пришли мне, например:\n\nПокупка Pinduoduo\n-2,73 $\nДоступно: 65 498,06 ₸\nСписано с SuperCard **1992\n\nМожно несколько уведомлений в одном сообщении. Можно и коротко: «кофе 1200» или «+50000 зарплата».\n\nЯ отвечаю, когда приложение «Мы» открыто: сообщения ждут до 24 часов.';
+let tgBusy=false;
+async function tgPoll(manual){
+  const c=tgCfg();if(!c.token||tgBusy||!session||!me||!navigator.onLine)return 0;
+  tgBusy=true;let n=0;
+  try{
+    let j=await tgApi(c.token,'getUpdates?timeout=0&limit=50&offset='+(c.offset||0)+'&allowed_updates='+encodeURIComponent('["message"]'));
+    if(!j.ok&&j.error_code===409){await tgApi(c.token,'deleteWebhook');j=await tgApi(c.token,'getUpdates?timeout=0&limit=50&offset='+(c.offset||0))}
+    if(!j.ok){if(manual)toast(j.error_code===401?'Токен бота не подходит':'Telegram: '+(j.description||'ошибка'));return 0}
+    const ups=j.result||[];if(!ups.length){if(manual)toast('Новых сообщений боту нет');return 0}
+    let chat=c.chat||null,user=c.user||'',rates=null;
+    for(const u of ups){
+      const m=u.message;if(!m||!m.chat||m.chat.type!=='private')continue;
+      if(!chat){chat=m.chat.id;user=m.from&&(m.from.username?'@'+m.from.username:m.from.first_name)||''}
+      if(m.chat.id!==chat)continue; // бот слушает только своего хозяина
+      const send=t=>tgApi(c.token,'sendMessage',{chat_id:chat,text:t,reply_to_message_id:m.message_id,allow_sending_without_reply:true}).catch(()=>{});
+      if(!m.text){await send('Пришли уведомление текстом: нажми на него, «Скопировать» и вставь сюда.');continue}
+      if(/^\/(start|help)/.test(m.text)){await send(TG_HELP);continue}
+      if(get('tx-tg'+u.update_id+'-0'))continue; // уже обработано с другого устройства
+      const rows=parseNotif(m.text);
+      if(!rows.length){await send('🤔 Не нашёл сумму. Пришли уведомление банка целиком или напиши, например: кофе 1200');continue}
+      if(rows.some(r=>r.fx&&!(r.a>0))&&!rates)rates=await fxRates();
+      const dt=new Date((m.date||Date.now()/1000)*1000),when={d:key(dt),time:pad(dt.getHours())+':'+pad(dt.getMinutes())};
+      const res=rows.map((r,i)=>applyNotif(r,'tx-tg'+u.update_id+'-'+i,when,rates||{}));
+      n+=res.filter(x=>x.ok).length;
+      await send(res.map(x=>x.line).join('\n'));
+    }
+    tgSave(Object.assign({},tgCfg(),{chat,user,offset:ups[ups.length-1].update_id+1,last:new Date().toISOString()}));
+    if(n)toast('Из Telegram добавлено: '+n);
+  }catch(e){if(manual)toast('Нет связи с Telegram')}
+  finally{tgBusy=false}
+  return n;
+}
+setInterval(()=>{if(document.visibilityState==='visible')tgPoll()},20000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')setTimeout(tgPoll,1500)});
+function tgForm(){
+  const c=tgCfg();
+  if(c.token){
+    sheet('<h3>🤖 Telegram-бот подключён</h3><div class="sub" style="margin-bottom:12px">Бот <b style="color:var(--text)">@'+esc(c.bot||'')+'</b>'+(c.user?' · принимает сообщения от '+esc(c.user):' · ждёт первого сообщения: открой бота и нажми «Start»')+'</div>'+
+      '<a class="btn" style="display:grid;place-items:center;text-decoration:none" href="https://t.me/'+esc(c.bot||'')+'" target="_blank" rel="noopener">Открыть бота в Telegram</a><div style="height:8px"></div><button class="btn sec" id="chk">Проверить новые сообщения</button>'+
+      '<div class="sub" style="margin:12px 0">Скопируй уведомление банка и отправь боту — трата появится здесь с категорией, а баланс карты станет таким, как в строке «Доступно». Бот отвечает, пока «Мы» открыто; сообщения ждут до 24 часов.</div>'+
+      '<button class="danger" id="off">Отключить бота</button>',
+    s=>{q(s,'chk').onclick=async()=>{const n=await tgPoll(true);if(n)close_()};
+      q(s,'off').onclick=()=>{if(confirm('Отключить бота? Записанные траты останутся.')){del('tgcfg-'+me);close_()}}});
+    return;
+  }
+  sheet('<h3>🤖 Записывать траты через Telegram</h3><div class="sub" style="margin-bottom:12px">Копируешь уведомление банка, отправляешь своему боту — трата сама появляется в «Мы». Настраивается один раз:</div>'+
+    '<ol style="padding-left:20px;margin:0 0 12px;line-height:1.55;font-size:15px"><li>Открой в Telegram <a href="https://t.me/BotFather" target="_blank" rel="noopener" style="color:var(--acc)">@BotFather</a> и отправь <b>/newbot</b>.</li><li>Придумай имя и адрес бота (адрес должен кончаться на <b>bot</b>).</li><li>BotFather пришлёт длинный код (токен). Скопируй его и вставь сюда.</li></ol>'+
+    fld('fT','Токен бота','','placeholder="1234567890:AA…" autocapitalize="off" autocomplete="off" spellcheck="false"')+'<button class="btn" id="ok">Подключить</button><div class="sub" id="msg" style="margin-top:8px"></div>',
+  s=>{q(s,'ok').onclick=async()=>{const t=q(s,'fT').value.trim(),m=q(s,'msg');
+      if(!/^\d+:[\w-]{30,}$/.test(t)){m.textContent='Это не похоже на токен. Он выглядит так: 1234567890:AAHk…';return}
+      m.textContent='Проверяю…';
+      try{const j=await tgApi(t,'getMe');if(!j.ok){m.textContent='Telegram не принял токен. Скопируй его из BotFather ещё раз.';return}
+        await tgSave({token:t,bot:j.result.username,offset:0});toast('Бот подключён');tgForm();setTimeout(tgPoll,500)}
+      catch(e){m.textContent='Нет связи с Telegram. Проверь интернет.'}}});
+}
+function tgHtml(){
+  const c=tgCfg();
+  return '<div class="card"><div class="shead" style="margin:0"><div><h3>🤖 Telegram-бот</h3><div class="sub">'+(c.token?'@'+esc(c.bot||'')+(c.user?' · подключён':' · отправь боту /start'):'Пересылай уведомления банка — траты запишутся сами')+'</div></div><button class="lnk" data-act="mtg">'+(c.token?'Открыть':'Подключить')+'</button></div></div>';
+}
 /* --- чистый лист: удалить мои траты, счета и новые оплаты --- */
 async function bulkDel(ids){
   render.hold=true;ids.forEach(id=>items.delete(id));render.hold=false;render();
@@ -1015,16 +1140,30 @@ function moneyReset(){
   sheet('<h3>🧹 Начать учёт заново</h3><div class="sub" style="margin-bottom:12px">Удалю все твои записи о деньгах за всё время, чтобы начать с чистого листа:</div>'+
     '<div class="nw" style="margin:0 0 12px"><div><b>'+tx.length+'</b><span>операций (траты, доходы, переводы)</span></div><div><b>'+myAcc.length+'</b><span>счетов'+(bud.length?' и '+bud.length+' бюджетов':'')+'</span></div><div><b>'+ib.length+'</b><span>новых оплат</span></div><div><b>Останутся</b><span>платежи, долги, цели, капитал'+(all('acct').some(a=>a.owner==='both')?', общие семейные счета':'')+'</span></div></div>'+
     fld('fD','Учитывать операции начиная с',def,'type="date"')+'<div class="sub" style="margin:-4px 0 12px">При загрузке выписки всё, что раньше этой даты, будет пропущено.</div>'+
-    '<button class="btn" id="ok" style="background:var(--r)">Удалить и начать с чистого листа</button><div style="height:8px"></div><button class="btn sec" id="only">Только поменять дату, ничего не удалять</button>',
+    '<button class="btn" id="ok" style="background:var(--r)">Удалить и начать с чистого листа</button><div style="height:8px"></div><button class="btn sec" id="only">Только поменять дату, ничего не удалять</button>'+
+    (()=>{const b=all('backup').filter(x=>x.owner===me).sort((a,b)=>b.id.localeCompare(a.id))[0];return b?'<div style="height:8px"></div><button class="btn sec" id="rst" data-b="'+b.id+'">↩︎ Вернуть удалённое '+dLabel(key(new Date(b.data.at)))+' ('+b.data.n+' записей)</button>':''})(),
   s=>{
     const saveDate=()=>{const d=q(s,'fD').value||def;put('pcfg-'+me,'pcfg',me,Object.assign({},pcfg(me),{mStart:d}));return d};
     q(s,'only').onclick=()=>{const d=saveDate();close_();toast('Учёт с '+dLabel(d))};
+    const rst=q(s,'rst');if(rst)rst.onclick=async()=>{
+      if(!confirm('Вернуть записи из копии? Они добавятся к тому, что есть сейчас.'))return;close_();
+      const {data,error}=await sb.from('items').select('*').eq('id',rst.dataset.b).limit(1);
+      const rows=!error&&data&&data[0]&&data[0].data.rows||[];if(!rows.length){toast('Копия пустая или не открылась');return}
+      for(let i=0;i<rows.length;i+=200){const {error:e2}=await sb.from('items').upsert(rows.slice(i,i+200).map(r=>Object.assign({updated_at:new Date().toISOString()},r)));if(e2){toast('Не всё вернулось: '+e2.message);break}}
+      await loadAll();toast('Возвращено записей: '+rows.length)};
     q(s,'ok').onclick=async()=>{
-      if(!confirm('Точно удалить '+tx.length+' операций, '+myAcc.length+' счетов и '+ib.length+' новых оплат? Вернуть будет нельзя.'))return;
+      if(!confirm('Точно удалить '+tx.length+' операций, '+myAcc.length+' счетов и '+ib.length+' новых оплат? Копия сохранится, её можно будет вернуть.'))return;
       const d=saveDate();close_();
-      const ok=await bulkDel([...tx,...ib,...bud,...myAcc].map(x=>x.id));
+      const rows=[...tx,...ib,...bud,...myAcc];
+      // резервная копия: всё удаляемое сохраняется одной записью, её можно вернуть
+      const bid='backup-'+me+'-'+Date.now();
+      const {error}=await sb.from('items').upsert({id:bid,kind:'backup',owner:me,data:{at:new Date().toISOString(),n:rows.length,rows:rows.map(r=>({id:r.id,kind:r.kind,owner:r.owner,data:r.data}))},updated_at:new Date().toISOString()});
+      if(error){toast('Не смог сохранить копию, ничего не удалил: '+error.message);return}
+      items.set(bid,{id:bid,kind:'backup',owner:me,data:{at:new Date().toISOString(),n:rows.length,rows:[]}});
+      all('backup').filter(b=>b.owner===me&&b.id!==bid).sort((a,b)=>b.id.localeCompare(a.id)).slice(2).forEach(b=>del(b.id));
+      const ok=await bulkDel(rows.map(x=>x.id));
       LS.set('accSel','all');LS.set('lastAcc','');render();
-      if(ok)toast('Чистый лист с '+dLabel(d)+'. Теперь загрузи выписку');
+      if(ok)toast('Чистый лист с '+dLabel(d)+'. Копия сохранена');
     };
   });
 }
@@ -1540,7 +1679,7 @@ function moneyTab(){
   h+=deckHtml(A,sel,per,p1,p2);
   h+='<div class="seg">'+['m','d','a'].map(k=>'<button class="'+(per===k?'on':'')+'" data-act="mper" data-k="'+k+'">'+PERL[k]+'</button>').join('')+'</div>';
   h+='<div class="qbtns"><button class="p" data-act="mexp">− Расход</button><button data-act="minc">+ Доход</button><button data-act="mtr">⇄ Перевод</button></div><button class="btn sec" data-act="mstmt" style="background:var(--card)">📄 Загрузить выписку Kaspi / Freedom</button><div style="text-align:center;margin-top:-4px"><button class="lnk" data-act="mshare" style="font-size:14px">📲 Отправлять выписку прямо из банка через «Поделиться»</button></div>';
-  h+=nextPlanHtml()+depositsHtml()+expectHtml()+buyHtml()+upcomingHtml()+dynHtml(sel)+opsHtml(sel,per,p1,p2)+goalsHtml()+debtsHtml()+capitalHtml();
+  h+=tgHtml()+nextPlanHtml()+depositsHtml()+expectHtml()+buyHtml()+upcomingHtml()+dynHtml(sel)+opsHtml(sel,per,p1,p2)+goalsHtml()+debtsHtml()+capitalHtml();
   h+='<div style="text-align:center"><button class="lnk" data-act="mreset" style="color:var(--mute);font-weight:600">🧹 Начать учёт денег заново'+(pcfg(me).mStart?' · сейчас с '+dLabel(pcfg(me).mStart):'')+'</button></div>';
   if(!ibx.length)h+='<div class="card"><div class="shead" style="margin:0"><div><h3>📥 Новые оплаты</h3><div class="sub">Пуши и SMS банка, выписки, Apple Pay через «Команды»</div></div><button class="lnk" data-act="minbox">Настроить</button></div></div>';
   return '<div class="wrap">'+h+'</div>';
@@ -1567,6 +1706,7 @@ function moneyAct(a,el,id){
     case 'mgotd':gotDebt(id);return true;
     case 'mnewbuy':buyForm(null);return true;
     case 'mmust':mustForm();return true;
+    case 'mtg':tgForm();return true;
     case 'mbuy':buyForm(get(id));return true;
     case 'mgotb':gotBuy(id);return true;
     case 'mnewdep':accForm(null,null,'dep');return true;
@@ -1672,7 +1812,7 @@ function whoScreen(){
   gate('<h1>Кто ты?</h1><div class="sub">Выбери себя на этом телефоне. Потом можно поменять в настройках.</div><div class="who"><button id="wa" style="background:var(--a)">'+esc(c.emoA)+'<br>'+esc(c.nameA)+'</button><button id="wb" style="background:var(--b)">'+esc(c.emoB)+'<br>'+esc(c.nameB)+'</button></div>',
   s=>{q(s,'wa').onclick=()=>{me='a';LS.set('me','a');start()};q(s,'wb').onclick=()=>{me='b';LS.set('me','b');start()}});
 }
-function start(){$('#tabbar').style.display='';tab='todo';captureUrl();if(SHARED)tab='money';render();takeShared()}
+function start(){$('#tabbar').style.display='';tab='todo';captureUrl();if(SHARED)tab='money';render();takeShared();setTimeout(tgPoll,1200)}
 
 async function boot(){
   applyTheme();
