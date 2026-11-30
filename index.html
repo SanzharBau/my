@@ -762,7 +762,7 @@ const BEMO=['👤','👨‍👩‍👧','✈️','🛒','🎉','🚗','🏠','�
 const GEMO=['🎯','✈️','🚗','🏠','🛡','💍','🎓','📱'];
 const REP=[['0','Один раз'],['w','Каждую неделю'],['m','Каждый месяц'],['y','Каждый год']];
 const REPS={'0':'разово',w:'еженедельно',m:'ежемесячно',y:'ежегодно'};
-const PERL={m:'Этот месяц',d:'Сегодня',a:'Всё время'};
+const PERL={m:'Этот месяц',p:'Прошлый месяц',d:'Сегодня',a:'Всё время'},PERS={m:'Этот месяц',p:'Прошлый',d:'Сегодня',a:'Всё время'};
 const accts=()=>all('acct').filter(a=>a.owner===me||a.owner==='both').sort((x,y)=>(x.data.ord||0)-(y.data.ord||0)||x.id.localeCompare(y.id));
 const accOf=id=>{const a=id&&get(id);return a&&a.kind==='acct'?a:null};
 const accName=id=>{const a=accOf(id);return a?a.data.name:''};
@@ -777,7 +777,7 @@ const budSpent=(id,from,to)=>all('tx').filter(t=>t.data.t==='exp'&&t.data.bud===
 // мои операции + все операции по общим (семейным) счетам
 function myTx(){return all('tx').filter(t=>{if(t.owner===me)return true;const a=accOf(t.data.acc),b=accOf(t.data.to);return(a&&a.owner==='both')||(b&&b.owner==='both')})}
 const mPer=()=>LS.get('mPer','m');
-function perRange(p){const t=todayKey();if(p==='d')return[t,t];if(p==='a')return['0000-01-01','9999-12-31'];return monthRange(t)}
+function perRange(p){const t=todayKey();if(p==='d')return[t,t];if(p==='a')return['0000-01-01','9999-12-31'];if(p==='p'){const d=parse(monthRange(t)[0]);return[key(new Date(d.getFullYear(),d.getMonth()-1,1)),key(new Date(d.getFullYear(),d.getMonth(),0))]}return monthRange(t)}
 const accSel=()=>{const s=LS.get('accSel','all');return s==='all'||accOf(s)?s:'all'};
 const paidOf=d=>(d.pays||[]).reduce((s,p)=>s+(+p.a||0),0);
 const savedOf=d=>(d.deps||[]).reduce((s,p)=>s+(+p.a||0),0);
@@ -1677,6 +1677,21 @@ function dynHtml(sel){
   return '<div class="card"><div class="shead"><h3 style="text-transform:none">📈 Динамика трат · '+MON[md.getMonth()]+'</h3>'+(a?'<span class="sub">'+esc(a.data.name)+'</span>':'')+'</div>'+svg+
     '<div class="lgd"><span><i style="background:var(--acc)"></i>этот месяц</span><span><i style="background:var(--mute);opacity:.5"></i>прошлый</span>'+(limit?'<span><i style="background:var(--r)"></i>лимит</span>':'')+'</div><div class="cmp">'+txt+'</div></div>';
 }
+/* --- расходы по всем категориям за период; переводы — отдельными строками --- */
+const TRCAT='Переводы людям';
+function catsHtml(sel,per,p1,p2){
+  const a=sel==='all'?null:accOf(sel),must=mustCats();
+  const T=myTx().filter(x=>x.data.d>=p1&&x.data.d<=p2&&(!a||x.data.acc===a.id||x.data.to===a.id));
+  const by={},cnt={};let tot=0;T.forEach(x=>{if(x.data.t!=='exp')return;const c=x.data.cat||'Другое';by[c]=(by[c]||0)+x.data.a;cnt[c]=(cnt[c]||0)+1;tot+=x.data.a});
+  const arr=Object.entries(by).sort((x,y)=>y[1]-x[1]),own=T.filter(x=>x.data.t==='tr'),ownSum=own.reduce((s,x)=>s+x.data.a,0);
+  let h='<div class="card"><div class="shead"><div><h3>📊 Куда ушли деньги</h3><span class="sub">'+PERL[per]+(a?' · '+esc(a.data.name):'')+'</span></div>'+(tot?'<b style="font-size:20px;font-variant-numeric:tabular-nums;white-space:nowrap">−'+fmt(tot)+'</b>':'')+'</div>';
+  if(!arr.length&&!own.length)return h+'<div class="empty">За этот период расходов нет.'+(per==='a'?'':' Переключи период выше: «Прошлый» или «Всё время».')+'</div></div>';
+  const tag=t=>'<span class="pill" style="--pc:var(--b);font-size:11px;padding:1px 7px">'+t+'</span> · ',ops=n=>n+' '+plural(n,['операция','операции','операций']);
+  const line=(c,ico,name,extra,v,pc,w)=>'<div data-act="mcat" data-c="'+esc(c)+'" style="padding:7px 0;cursor:pointer"><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><span>'+ico+' '+esc(name)+'</span><span class="amt">'+fmt(v)+(pc?' <span class="sub">'+pc+'</span>':'')+'</span></div><div class="sub" style="margin-top:1px">'+extra+'</div><div class="bar"><i style="width:'+w+'%'+(c===TRCAT||c==='tr'?';background:var(--b)':'')+'"></i></div></div>';
+  h+=arr.map(([c,v])=>{const pc=v/tot*100;return line(c,catIco(c),c,(c===TRCAT?tag('перевод'):'')+ops(cnt[c])+(must.includes(c)?' · обязательная':''),v,(pc<1?'<1':Math.round(pc))+'%',v/arr[0][1]*100)}).join('');
+  if(own.length)h+=line('tr','⇄','Между своими счетами',tag('перевод')+ops(own.length)+' · не расход',ownSum,'',0);
+  return h+'<div class="sub" style="margin-top:8px">Нажми на категорию — покажу операции, их можно поправить.</div></div>';
+}
 function opsHtml(sel,per,p1,p2){
   const a=sel==='all'?null:accOf(sel);
   const L=myTx().filter(x=>x.data.d>=p1&&x.data.d<=p2&&(!a||x.data.acc===a.id||x.data.to===a.id)).sort((x,y)=>y.data.d.localeCompare(x.data.d)||(y.updated_at||'').localeCompare(x.updated_at||''));
@@ -1691,7 +1706,7 @@ function opsHtml(sel,per,p1,p2){
 const plural=(n,f)=>{const a=Math.abs(n)%100,b=a%10;return a>10&&a<20?f[2]:b===1?f[0]:b>1&&b<5?f[1]:f[2]};
 let opsSt=null;
 function opsAll(st0){
-  const st=opsSt=Object.assign({q:'',src:'all',typ:'all',acc:'all',n:60,open:'',top:0},opsSt||{},st0||{});
+  const st=opsSt=Object.assign({q:'',src:'all',typ:'all',acc:'all',cat:'',from:'',to:'',lab:'',n:60,open:'',top:0},opsSt||{},st0||{});
   if(st.acc!=='all'&&!accOf(st.acc))st.acc='all';
   const srcOf=t=>t.data.src==='stmt'?'stmt':t.data.src==='tg'?'tg':'hand';
   const flt=()=>{const w=st.q.toLowerCase().trim(),wn=w.replace(/[\s₸]/g,'').replace(',','.'),isN=/^\d+(\.\d*)?$/.test(wn);
@@ -1699,10 +1714,12 @@ function opsAll(st0){
       if(st.src!=='all'&&srcOf(t)!==st.src)return false;
       if(st.typ==='q'){if(d.cat!=='Другое'||(d.t!=='exp'&&d.t!=='inc'))return false}else if(st.typ!=='all'&&d.t!==st.typ)return false;
       if(st.acc!=='all'&&d.acc!==st.acc&&d.to!==st.acc)return false;
+      if(st.cat&&(d.t!=='exp'||(d.cat||'Другое')!==st.cat))return false;
+      if(st.from&&(d.d<st.from||d.d>st.to))return false;
       if(w&&!((d.note||'')+' '+(d.cat||'')+' '+accName(d.acc)+' '+accName(d.to)).toLowerCase().includes(w)&&!(isN&&String(d.a).includes(wn)))return false;
       return true}).sort((x,y)=>y.data.d.localeCompare(x.data.d)||(y.updated_at||'').localeCompare(x.updated_at||''))};
   const row=t=>{const d=t.data,tr=d.t==='tr',adj=d.t==='adj',pos=!tr&&d.t!=='exp'&&d.a>=0,can=t.owner===me&&!adj,sr=srcOf(t);
-    const title=adj?'Корректировка баланса':d.note||(tr?'Перевод':d.cat);
+    const title=adj?'Корректировка баланса':tr||d.cat===TRCAT?'Перевод'+(d.note?' · '+d.note:''):d.note||d.cat;
     const sub=[tr?accName(d.acc)+' → '+accName(d.to):adj?'':d.note?d.cat:'',!tr&&accOf(d.acc)?accName(d.acc):'',d.fx&&d.fx.a?String(d.fx.a).replace('.',',')+' '+(FXSYM[d.fx.c]||d.fx.c):'',sr==='stmt'?'📄 выписка':sr==='tg'?'🤖 бот':'',t.owner!==me?nameOf(t.owner):''].filter(Boolean).map(esc).join(' · ');
     let h='<div class="item"><div class="ico">'+(adj?'⚖️':tr?'⇄':catIco(d.cat))+'</div><div class="nm" '+(can?'data-o="'+t.id+'"':'style="cursor:default"')+'><div class="t">'+esc(title)+'</div>'+(sub?'<div class="s">'+sub+'</div>':'')+'</div><div class="amt '+(pos?'pos':'')+'">'+(tr?'':pos?'+':'−')+fmt(Math.abs(d.a))+'</div></div>';
     if(can&&st.open===t.id)h+='<div style="padding-bottom:10px">'+(tr?'':'<div class="sub" style="margin-bottom:4px">Категория:</div><div class="hscroll">'+(d.t==='inc'?INC_CATS:EXP_CATS).map(([n,i])=>'<button class="chip'+(d.cat===n?' on':'')+'" data-c="'+esc(n)+'" style="flex:none">'+i+' '+esc(n)+'</button>').join('')+'</div>')+'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px"><button class="chip" data-e="'+t.id+'">✎ Изменить сумму, дату, название</button><button class="chip" data-rm="'+t.id+'" style="color:var(--r)">🗑 Удалить</button></div></div>';
@@ -1715,10 +1732,12 @@ function opsAll(st0){
   sheet('<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><h3 style="margin:0;flex:1">📋 Все операции</h3><button class="ibtn" id="oX" style="background:var(--card2);width:36px;height:36px">✕</button></div><div class="fld" style="margin-bottom:8px"><input id="oQ" type="search" placeholder="Поиск: магазин, категория или сумма" value="'+esc(st.q)+'"></div><div id="oF"></div><div id="oL"></div>',s=>{
     const chipRow=(key,list)=>'<div class="hscroll">'+list.map(([k,l])=>'<button class="chip'+(st[key]===k?' on':'')+'" data-f="'+key+'" data-k="'+esc(k)+'" style="flex:none">'+esc(l)+'</button>').join('')+'</div>';
     const drawF=()=>{const T=myTx(),A=accts(),has=k=>T.some(t=>srcOf(t)===k);let h='';
+      if(st.cat||st.from)h+='<div class="hscroll"><button class="chip on" id="oC" style="flex:none">✕ '+esc([st.cat?catIco(st.cat)+' '+st.cat:'',st.from?st.lab||dLabel(st.from)+' — '+dLabel(st.to):''].filter(Boolean).join(' · '))+'</button></div>';
       if(has('stmt')||has('tg')||st.src!=='all')h+=chipRow('src',[['all','Все'],['stmt','📄 Из выписок'],['hand','✍️ Вручную']].concat(has('tg')||st.src==='tg'?[['tg','🤖 Из Telegram']]:[]));
       h+=chipRow('typ',[['all','Все виды'],['exp','↗ Расходы'],['inc','↙ Доходы'],['tr','⇄ Переводы'],['q','❓ Без категории']]);
       if(A.length>1)h+=chipRow('acc',[['all','Все счета']].concat(A.map(a=>[a.id,(a.data.emo||'💳')+' '+a.data.name])));
       q(s,'oF').innerHTML=h;
+      if(q(s,'oC'))q(s,'oC').onclick=()=>{st.cat='';st.from='';st.to='';st.n=60;st.open='';drawF();drawL()};
       s.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{st[b.dataset.f]=b.dataset.k;st.n=60;st.open='';drawF();drawL()})};
     const drawL=()=>{const L=flt(),lim=L.slice(0,st.n),sum=k=>L.filter(t=>t.data.t===k).reduce((a,t)=>a+t.data.a,0),e=sum('exp'),i=sum('inc');
       let h='<div class="sub" style="margin:4px 0 2px">'+L.length+' '+plural(L.length,['операция','операции','операций'])+(e?' · расходы −'+fmt(e):'')+(i?' · доходы +'+fmt(i):'')+'</div>';
@@ -1786,9 +1805,9 @@ function moneyTab(){
       ibx.slice(0,8).map(i=>{const r=mcat(i.data.m);return '<div class="item"><div class="ico">'+(r?catIco(r.cat):'🧾')+'</div><div class="nm" data-act="mibx" data-id="'+i.id+'"><div class="t">'+esc(i.data.m)+'</div><div class="s">'+dayRel(i.data.d)+(i.data.time?', '+i.data.time:'')+(r?' · '+esc(r.cat):'')+'</div></div><div class="amt" style="color:'+(i.data.t==='inc'?'#4ade80':'#fff')+'">'+(i.data.t==='inc'?'+':'−')+fmt(i.data.a)+'</div></div>'}).join('')+
       (ibx.length>8?'<div class="sub">и ещё '+(ibx.length-8)+'</div>':'')+'<div class="sub" style="margin-top:8px">Нажми на оплату — выбери счёт, бюджет и категорию.</div></div>'}
   h+=deckHtml(A,sel,per,p1,p2);
-  h+='<div class="seg">'+['m','d','a'].map(k=>'<button class="'+(per===k?'on':'')+'" data-act="mper" data-k="'+k+'">'+PERL[k]+'</button>').join('')+'</div>';
+  h+='<div class="seg">'+['m','p','d','a'].map(k=>'<button class="'+(per===k?'on':'')+'" data-act="mper" data-k="'+k+'">'+PERS[k]+'</button>').join('')+'</div>';
   h+='<div class="qbtns"><button class="p" data-act="mexp">− Расход</button><button data-act="minc">+ Доход</button><button data-act="mtr">⇄ Перевод</button></div><button class="btn sec" data-act="mall" data-k="all" style="background:var(--card)">📋 Все операции'+(myTx().length?' · '+myTx().length:'')+'</button><button class="btn sec" data-act="mstmt" style="background:var(--card)">📄 Загрузить выписку Kaspi / Freedom</button><div style="text-align:center;margin-top:-4px"><button class="lnk" data-act="mshare" style="font-size:14px">📲 Отправлять выписку прямо из банка через «Поделиться»</button></div>';
-  h+=tgHtml()+nextPlanHtml()+depositsHtml()+expectHtml()+buyHtml()+upcomingHtml()+dynHtml(sel)+opsHtml(sel,per,p1,p2)+goalsHtml()+debtsHtml()+capitalHtml();
+  h+=catsHtml(sel,per,p1,p2)+tgHtml()+nextPlanHtml()+depositsHtml()+expectHtml()+buyHtml()+upcomingHtml()+dynHtml(sel)+opsHtml(sel,per,p1,p2)+goalsHtml()+debtsHtml()+capitalHtml();
   h+='<div style="text-align:center"><button class="lnk" data-act="mreset" style="color:var(--mute);font-weight:600">🧹 Начать учёт денег заново'+(pcfg(me).mStart?' · сейчас с '+dLabel(pcfg(me).mStart):'')+'</button></div>';
   if(!ibx.length)h+='<div class="card"><div class="shead" style="margin:0"><div><h3>📥 Новые оплаты</h3><div class="sub">Пуши и SMS банка, выписки, Apple Pay через «Команды»</div></div><button class="lnk" data-act="minbox">Настроить</button></div></div>';
   return '<div class="wrap">'+h+'</div>';
@@ -1806,6 +1825,7 @@ function moneyAct(a,el,id){
     case 'minc':txForm(null,{type:'inc',acc:selAcc});return true;
     case 'mtr':if(accts().length<2){toast('Для перевода нужно два счёта');accForm(null);return true}txForm(null,{type:'tr',acc:selAcc});return true;
     case 'minbox':inboxAdd();return true;
+    case 'mcat':{const per=mPer(),[p1,p2]=perRange(per),c=el.dataset.c;opsSt=null;opsAll(Object.assign({acc:selAcc||'all',lab:PERL[per]},per==='a'?{}:{from:p1,to:p2},c==='tr'?{typ:'tr'}:{cat:c}));return true}
     case 'mall':opsSt=null;opsAll({acc:el.dataset.k==='all'?'all':selAcc||'all'});return true;
     case 'mstmt':stmtPick();return true;
     case 'mshare':shareHelp();return true;
