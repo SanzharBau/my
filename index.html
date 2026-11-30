@@ -297,7 +297,7 @@ const MONG=['января','февраля','марта','апреля','мая'
 const WD=['вс','пн','вт','ср','чт','пт','сб'];
 const dLabel=k=>{const d=parse(k);return d.getDate()+' '+MONG[d.getMonth()]};
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
-function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),1800)}
+function toast(t,ms){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),ms||1800)}
 
 const EXP_CATS=[['Продукты','🛒'],['Кафе и рестораны','🍽'],['Доставка еды','🛵'],['Кофе','☕'],['Такси и транспорт','🚕'],['Бензин','⛽'],['Машина: обслуживание','🔧'],['Кредиты и долги','💳'],['Аренда / ипотека','🏠'],['Коммуналка','💡'],['Связь и интернет','📱'],['Подписки','📺'],['Одежда и обувь','👕'],['Красота и уход','💅'],['Здоровье и аптека','💊'],['Спорт','🏋️'],['Развлечения','🎬'],['Свидания','❤️'],['Подарки','🎁'],['Путешествия','✈️'],['Образование','📚'],['Дом и быт','🧺'],['Техника','💻'],['Животные','🐾'],['Работа и бизнес','💼'],['Благотворительность','🤲'],['Переводы людям','👤'],['Другое','📦']];
 const INC_CATS=[['Зарплата','💰'],['Бизнес','💼'],['Фриланс','🧑‍💻'],['Подарок','🎁'],['Возврат','↩️'],['Другое','📦']];
@@ -1321,16 +1321,17 @@ async function payDrain(){
   if(payBusy||!me||!session)return;const L=all('payin').filter(x=>x.owner===me&&x.data);if(!L.length)return;payBusy=true;
   try{
     const rates=L.some(x=>{const v=payParse(x.data.a);return v&&v.fx})?await fxRates():{};
-    let n=0,last=null,test=false;render.hold=true;
+    let n=0,last=null,test=false,bad=null;render.hold=true;
     L.sort((x,y)=>String(x.data.at||'').localeCompare(String(y.data.at||''))).forEach(x=>{
       if(!items.has(x.id))return;
       if(x.data.m==='__test'){test=true;del(x.id);return}
       const r=payRecord({a:x.data.a,m:x.data.m,card:x.data.card},'tx-pay'+x.id.slice(6),x.data.at,rates);
       if(r==='wait')return; // курс не загрузился — попробуем при следующем открытии
-      del(x.id);if(r){n++;last=r}});
+      del(x.id);if(r){n++;last=r}else{bad=x.data}});
     render.hold=false;render();
     if(n)toast(n===1?'Apple Pay: '+last.note+' '+(last.t==='inc'?'+':'−')+fmt(last.a)+' · '+last.cat:'Apple Pay: записано оплат — '+n);
     else if(test)toast('✅ Связь работает: оплаты будут записываться сами');
+    else if(bad)toast('Apple Pay прислал, но я не разобрал: сумма «'+String(bad.a||'').slice(0,30)+'», продавец «'+String(bad.m||'').slice(0,30)+'», карта «'+String(bad.card||'').slice(0,30)+'»',9000);
   }finally{payBusy=false;render.hold=false}
 }
 async function payPull(){try{const {data}=await sb.from('items').select('*').eq('kind','payin').limit(500);(data||[]).forEach(r=>items.set(r.id,r))}catch(e){}return payDrain()}
