@@ -325,14 +325,14 @@ function applyTheme(){const t=theme();document.documentElement.style.setProperty
 async function loadAll(){
   const {data,error}=await sb.from('items').select('*').limit(20000);
   if(error){toast('Ошибка загрузки: '+error.message);return}
-  items.clear();data.forEach(r=>items.set(r.id,r));render();
+  items.clear();data.forEach(r=>items.set(r.id,r));render();payDrain();
 }
 let chan=null;
 function subscribe(){
   if(chan)sb.removeChannel(chan);
   chan=sb.channel('items').on('postgres_changes',{event:'*',schema:'public',table:'items'},p=>{
     if(p.eventType==='DELETE'){items.delete(p.old.id)}else{items.set(p.new.id,p.new)}
-    render();
+    render();if(p.eventType!=='DELETE'&&p.new.kind==='payin')payDrain();
   }).subscribe();
 }
 async function put(id,kind,owner,data){
@@ -1090,16 +1090,16 @@ function parseNotif(text){
   return out;
 }
 async function fxRates(){
-  const c=LS.get('fxr',null),t=todayKey();if(c&&c.d===t)return c.r;
+  const c=LS.get('fxr2',null),t=todayKey();if(c&&c.d===t)return c.r;
   try{const ctl=new AbortController();setTimeout(()=>ctl.abort(),6000);const j=await (await fetch('https://open.er-api.com/v6/latest/KZT',{signal:ctl.signal})).json(),r={};
-    ['USD','EUR','RUB','CNY','GBP'].forEach(k=>{const x=j&&j.rates&&j.rates[k];if(x)r[k]=Math.round(100/x)/100});
-    if(r.USD){LS.set('fxr',{d:t,r});return r}}catch(e){}
+    Object.keys((j&&j.rates)||{}).forEach(k=>{const x=j.rates[k];if(x>0&&k!=='KZT')r[k]=Math.round(100/x)/100});
+    if(r.USD){LS.set('fxr2',{d:t,r});return r}}catch(e){}
   return c?c.r:{};
 }
 // записать операцию из уведомления; возвращает строку для ответа бота
 function applyNotif(r,id,when,rates){
   const A=accts();
-  let acc=(r.last4&&A.find(a=>a.data.last4===r.last4))||(r.card&&A.find(a=>a.data.name.toLowerCase().includes(r.card.toLowerCase())))||null,isNew=false;
+  let acc=(r.last4&&A.find(a=>a.data.last4===r.last4))||(r.card&&(A.find(a=>accType(a)==='card'&&a.data.name.toLowerCase().includes(r.card.toLowerCase()))||A.find(a=>a.data.name.toLowerCase().includes(r.card.toLowerCase()))))||null,isNew=false;
   if(!acc&&(r.last4||r.card)){
     const aid='acct-c'+(r.last4||uid());
     put(aid,'acct',me,{name:(r.card||'Карта')+(r.last4?' ••'+r.last4:''),emo:'💳',col:ACOLS[A.length%ACOLS.length],start:0,ord:Date.now(),type:'card',last4:r.last4||''});acc=get(aid);isNew=true}
@@ -1113,7 +1113,10 @@ function applyNotif(r,id,when,rates){
     else return{ok:false,line:'⚠️ '+r.m+': не смог узнать курс '+r.fx.c+', пришли позже или напиши сумму в тенге'};
   }
   const s=autoSort(r,acc?acc.id:'');
-  put(id,'tx',me,{fx:r.fx||null,t:s.tr?'tr':r.t,a,cat:s.tr?'Перевод':(s.cat||'Другое'),note:r.m,d:when.d,time:when.time,shared:false,acc:acc?acc.id:'',to:s.tr?s.to:'',bud:'',src:'tg'});
+  // эту же оплату уже записал Apple Pay — вторую запись не делаем, только сверяем баланс
+  const twin=all('tx').find(t=>t.owner===me&&t.data.src==='pay'&&!t.data.tw&&t.data.d===when.d&&t.data.t===r.t&&(r.fx?!!t.data.fx&&t.data.fx.c===r.fx.c&&Math.abs(t.data.fx.a-r.fx.a)<.005:!t.data.fx&&Math.abs(t.data.a-a)<.005));
+  if(twin)put(twin.id,'tx',twin.owner,Object.assign({},twin.data,{tw:1},r.fx?{a}:{}));
+  else put(id,'tx',me,{fx:r.fx||null,t:s.tr?'tr':r.t,a,cat:s.tr?'Перевод':(s.cat||'Другое'),note:r.m,d:when.d,time:when.time,shared:false,acc:acc?acc.id:'',to:s.tr?s.to:'',bud:'',src:'tg'});
   if(acc&&r.avail!=null){const cur=get(acc.id);put(acc.id,'acct',cur.owner,Object.assign({},cur.data,{start:(+cur.data.start||0)+r.avail-accBal(acc.id)}))}
   const fa=n=>Math.round(n).toLocaleString('ru-RU').replace(/ | /g,' ');
   return{ok:true,line:'✅ '+r.m+': '+(r.t==='inc'?'+':'−')+(r.fx?String(r.fx.a).replace('.',',')+' '+FXSYM[r.fx.c]+(approx?' ≈ ':' = '):'')+fa(a)+' ₸ · '+(s.tr?'перевод на «'+accName(s.to)+'»':s.cat||'Другое')+(acc?' · '+acc.data.name+(r.avail!=null?' (доступно '+fa(r.avail)+' ₸)':''):'')};
@@ -1233,13 +1236,13 @@ function addInbox(list,src){
   list.forEach(x=>{if(ex.some(i=>i.data.a===x.a&&i.data.m===x.m&&i.data.d===x.d&&(i.data.time||'')===(x.time||'')))return;put('inbox-'+uid(),'inbox',me,Object.assign({src:src||'text'},x));n++});
   return n;
 }
-// ссылка из «Команд» iOS: ?pay=4890&m=Magnum (&t=inc)
+// ссылка из «Команд» iOS: ?pay=4890&m=Magnum&c=Freedom (&t=inc) — оплата записывается сразу
 function captureUrl(){
   const p=new URLSearchParams(location.search);if(!p.has('pay'))return;
-  history.replaceState(null,'',location.pathname);
-  const a=normAmt(p.get('pay'));if(!(a>0))return;
-  const now=new Date(),n=addInbox([{a,m:(p.get('m')||'Оплата').trim().slice(0,60)||'Оплата',d:todayKey(),time:pad(now.getHours())+':'+pad(now.getMinutes()),t:p.get('t')==='inc'?'inc':'exp'}],'pay');
-  tab='money';if(n)setTimeout(()=>toast('Оплата добавлена в «Новые оплаты»'),300);
+  history.replaceState(null,'',location.pathname);tab='money';
+  const x={a:(p.get('t')==='inc'?'-':'')+p.get('pay'),m:p.get('m'),card:p.get('c')},v=payParse(x.a);if(!v)return;
+  (async()=>{const r=payRecord(x,'tx-pay'+uid(),null,v.fx?await fxRates():{});
+    toast(r&&r!=='wait'?'Записано: '+r.note+' '+(r.t==='inc'?'+':'−')+fmt(r.a)+(r.cat?' · '+r.cat:''):'Не смог узнать курс валюты — запиши оплату вручную')})();
 }
 function inboxAdd(){
   sheet('<h3>📥 Новые оплаты</h3><div class="sub" style="margin-bottom:12px">Сюда попадают оплаты, которые нужно разобрать: выбрать счёт, бюджет и категорию.</div>'+
@@ -1257,17 +1260,112 @@ function inboxAdd(){
     q(s,'ap').onclick=applePayHelp;
   });
 }
-function applePayHelp(){
-  const base=location.origin+location.pathname+'?pay=';
-  sheet('<h3>⚡ Оплаты Apple Pay → «Новые оплаты»</h3><div class="sub" style="margin-bottom:12px">Веб-приложение не может само читать Apple Pay, но это умеет приложение «Команды» на iPhone. Настраивается один раз:</div>'+
-    '<ol style="padding-left:20px;margin:0 0 12px;line-height:1.55;font-size:15px">'+
-    '<li>Открой «Команды» → вкладка «Автоматизация» → «+» → <b>«Транзакция»</b>.</li>'+
-    '<li>Выбери свои карты, включи «Запускать сразу» → «Далее».</li>'+
-    '<li>Добавь действие <b>«Текст»</b> и вставь ссылку ниже. Сразу после <code>pay=</code> вставь переменную <b>«Сумма»</b>, после <code>m=</code> — <b>«Продавец»</b>.</li>'+
-    '<li>Добавь действие <b>«Открыть URL»</b> (на вход — этот текст).</li></ol>'+
-    '<div class="fld"><input id="fU" readonly value="'+esc(base)+'&amp;m="></div><button class="btn" id="cp">Скопировать ссылку</button>'+
-    '<div class="sub" style="margin-top:12px">После каждой оплаты телефоном откроется «Мы», и оплата появится в «Новых оплатах» — останется выбрать категорию. Если ссылка откроется в Safari, а не в приложении с экрана «Домой», войди там один раз в тот же аккаунт.<br><br>Для Kaspi и других банков без Apple Pay: скопируй текст пуша или SMS и вставь его через 📥 — суммы и магазины разберутся сами.</div>',
-  s=>{q(s,'fU').value=base+'&m=';q(s,'cp').onclick=async()=>{try{await navigator.clipboard.writeText(base+'&m=');toast('Скопировано')}catch(e){q(s,'fU').select();toast('Выдели и скопируй')}}});
+/* ====== Apple Pay: оплата записывается сама ====== */
+// «Команды» на iPhone после оплаты шлют сумму, продавца и карту. Тихий режим: прямо в базу (функция pay_in кладёт запись kind 'payin',
+// приложение разбирает её при следующем открытии). Простой режим: ссылкой ?pay=, приложение открывается и записывает.
+const SBU=()=>CFG.url||LS.get('sbUrl',''),SBK=()=>CFG.key||LS.get('sbKey','');
+const PAY_SQL=`create or replace function public.pay_in(k text, amount text default '', merchant text default '', card text default '')
+returns text language plpgsql security definer set search_path = public as $$
+declare r public.items;
+begin
+  if k is null or length(k) < 20 then return 'bad key'; end if;
+  select * into r from public.items where kind = 'paykey' and data->>'k' = k limit 1;
+  if not found then return 'bad key'; end if;
+  r := jsonb_populate_record(r, jsonb_build_object(
+    'id', 'payin-' || replace(gen_random_uuid()::text, '-', ''),
+    'kind', 'payin',
+    'data', jsonb_build_object('a', left(coalesce(amount,''), 40), 'm', left(coalesce(merchant,''), 80), 'card', left(coalesce(card,''), 60), 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')),
+    'updated_at', now()));
+  insert into public.items values (r.*);
+  return 'ok';
+end $$;
+revoke all on function public.pay_in(text, text, text, text) from public;
+grant execute on function public.pay_in(text, text, text, text) to anon, authenticated;`;
+// «4 890,00 ₸», «₸4,890.00», «KZT 4890», «$2.73», «2,73 $», «AED 10» → {a в ₸ или 0, fx, inc}
+function payParse(raw){
+  const s=String(raw||'').replace(/\s+/g,' ').trim();if(!/\d/.test(s))return null;
+  const inc=/^[-−]/.test(s),kzt=/₸|kzt|тг|тенге/i.test(s),fm=!kzt&&FX_RE.exec(s);
+  if(fm){const a=fxNum(fm);return a>0?{a:0,fx:{a,c:fxCode(fm)},inc}:null}
+  const a=normAmt(s),cm=!kzt&&s.match(/\b([A-Z]{3})\b/);if(!(a>0))return null;
+  return cm?{a:0,fx:{a,c:cm[1]},inc}:{a,fx:null,inc};
+}
+// счёт по названию карты из Wallet: последние 4 цифры, название, банк; иначе — единственная или последняя карта
+function payAcc(card){
+  const A=accts().filter(a=>accType(a)==='card'),c=String(card||'').toLowerCase().trim(),nm=a=>(a.data.name||'').toLowerCase();
+  if(c){const l4=(c.match(/\d{4}(?!\d)/)||[])[0];
+    const hit=A.find(a=>l4&&a.data.last4===l4)||A.find(a=>nm(a)&&(c.includes(nm(a))||nm(a).includes(c)))||
+      A.find(a=>['kaspi','freedom','halyk','jusan','forte','bcc','bereke','home credit','eurasian','altyn','rbk','онай'].some(b=>c.includes(b)&&nm(a).includes(b)))||
+      A.find(a=>c.split(/[^a-zа-яё0-9]+/i).some(w=>w.length>3&&nm(a).includes(w)));
+    if(hit)return hit}
+  const la=LS.get('lastAcc','');return (A.length===1&&A[0])||A.find(a=>a.id===la)||A[0]||null;
+}
+// записать оплату; возвращает данные записи, 'wait' (нет курса валюты) или null (не понял сумму)
+function payRecord(x,id,at,rates){
+  const v=payParse(x.a);if(!v)return null;
+  let a=v.a;if(v.fx){const rate=(rates||{})[v.fx.c];if(!rate)return 'wait';a=Math.round(v.fx.a*rate*100)/100}
+  const w=at?new Date(at):new Date(),when=isNaN(w)?new Date():w,d=key(when),time=pad(when.getHours())+':'+pad(when.getMinutes());
+  const m=String(x.m||'').replace(/\s+/g,' ').trim().slice(0,60)||'Оплата',t=v.inc?'inc':'exp';
+  // эту же оплату уже записал Telegram-бот — вторую запись не делаем
+  const twin=all('tx').find(q=>q.owner===me&&q.data.src==='tg'&&!q.data.tw&&q.data.d===d&&q.data.t===t&&(v.fx?!!q.data.fx&&q.data.fx.c===v.fx.c&&Math.abs(q.data.fx.a-v.fx.a)<.005:!q.data.fx&&Math.abs(q.data.a-a)<.005));
+  if(twin){put(twin.id,'tx',twin.owner,Object.assign({},twin.data,{tw:1}));return twin.data}
+  let acc=payAcc(x.card);
+  if(!acc&&!accts().length){const aid='acct-'+uid();put(aid,'acct',me,{name:String(x.card||'').trim().slice(0,30)||'Карта',emo:'💳',col:ACOLS[0],start:0,ord:Date.now(),type:'card'});acc=get(aid)}
+  const s=autoSort({a,fx:v.fx,m,t,op:v.inc?'in':'buy',raw:v.inc?m+' возврат':m},acc?acc.id:''),data={fx:v.fx||null,t,a,cat:s.cat||'Другое',note:m,d,time,shared:false,acc:acc?acc.id:'',to:'',bud:s.bud||'',src:'pay'};
+  put(id,'tx',me,data);return data;
+}
+let payBusy=false;
+async function payDrain(){
+  if(payBusy||!me||!session)return;const L=all('payin').filter(x=>x.owner===me&&x.data);if(!L.length)return;payBusy=true;
+  try{
+    const rates=L.some(x=>{const v=payParse(x.data.a);return v&&v.fx})?await fxRates():{};
+    let n=0,last=null,test=false;render.hold=true;
+    L.sort((x,y)=>String(x.data.at||'').localeCompare(String(y.data.at||''))).forEach(x=>{
+      if(!items.has(x.id))return;
+      if(x.data.m==='__test'){test=true;del(x.id);return}
+      const r=payRecord({a:x.data.a,m:x.data.m,card:x.data.card},'tx-pay'+x.id.slice(6),x.data.at,rates);
+      if(r==='wait')return; // курс не загрузился — попробуем при следующем открытии
+      del(x.id);if(r){n++;last=r}});
+    render.hold=false;render();
+    if(n)toast(n===1?'Apple Pay: '+last.note+' '+(last.t==='inc'?'+':'−')+fmt(last.a)+' · '+last.cat:'Apple Pay: записано оплат — '+n);
+    else if(test)toast('✅ Связь работает: оплаты будут записываться сами');
+  }finally{payBusy=false;render.hold=false}
+}
+async function payPull(){try{const {data}=await sb.from('items').select('*').eq('kind','payin').limit(500);(data||[]).forEach(r=>items.set(r.id,r))}catch(e){}return payDrain()}
+function payHtml(){
+  const last=all('tx').filter(t=>t.owner===me&&t.data.src==='pay').sort((x,y)=>(y.data.d+(y.data.time||'')).localeCompare(x.data.d+(x.data.time||'')))[0],k=get('paykey-'+me);
+  return '<div class="card"><div class="shead" style="margin:0"><div><h3>📱 Apple Pay</h3><div class="sub">'+(last?'Оплаты записываются сами · последняя: '+esc(last.data.note)+', '+dayRel(last.data.d).toLowerCase():k?'Осталось настроить «Команды» на iPhone':'Оплатил телефоном — трата записалась сама, без выписок')+'</div></div><button class="lnk" data-act="mapay">'+(last?'Открыть':'Настроить')+'</button></div></div>';
+}
+async function applePayHelp(){
+  sheet('<h3>📱 Apple Pay → «Мы»</h3><div class="sub">Проверяю связь с базой…</div>');
+  let ready=false;try{const {data,error}=await sb.rpc('pay_in',{k:'check'});ready=!error&&data==='bad key'}catch(e){}
+  if(!$('#modal').classList.contains('show'))return;
+  const copy=async(v,el)=>{try{await navigator.clipboard.writeText(v);toast('Скопировано')}catch(e){if(el){el.focus();el.select()}toast('Выдели и скопируй')}};
+  const fldc=(id,lab,v)=>'<div class="fld" style="margin:6px 0 10px"><label>'+lab+'</label><div style="display:flex;gap:8px"><input id="'+id+'" readonly value="'+esc(v)+'" style="flex:1;min-width:0;font-size:13px"><button class="btn sec" data-cp="'+id+'" style="width:auto;padding:0 14px;flex:none;height:46px">Копировать</button></div></div>';
+  const bindCp=s=>s.querySelectorAll('[data-cp]').forEach(b=>b.onclick=()=>{const el=q(s,b.dataset.cp);copy(el.value,el)});
+  const ol='<ol style="padding-left:20px;margin:8px 0 12px;line-height:1.55;font-size:15px">',head='<li>На iPhone открой «Команды» → внизу «Автоматизация» → «+» → <b>«Транзакция»</b>.</li><li>Отметь свои карты, выбери <b>«Запускать сразу»</b> → «Далее» → «Новая пустая автоматизация».</li>';
+  if(ready){
+    let kk=get('paykey-'+me);if(!kk||!kk.data||!kk.data.k){const b=new Uint8Array(20);crypto.getRandomValues(b);put('paykey-'+me,'paykey',me,{k:[...b].map(x=>x.toString(16).padStart(2,'0')).join('')});kk=get('paykey-'+me)}
+    const url=SBU()+'/rest/v1/rpc/pay_in',key_=kk.data.k;
+    sheet('<h3>📱 Apple Pay → «Мы»</h3><div class="sub">После оплаты телефоном iPhone сам отправит сумму, магазин и карту в «Мы». Приложение открывать не нужно: трата появится на счёте с категорией. Настраивается один раз, минуты за три.</div>'+ol+head+
+      '<li>Добавь действие <b>«Получить содержимое URL»</b>. В поле URL вставь адрес:'+fldc('pU','Адрес',url)+'</li>'+
+      '<li>Нажми стрелку <b>›</b> справа от адреса, чтобы раскрыть настройки. «Метод» → <b>POST</b>.</li>'+
+      '<li>«Заголовки» → «Добавить новый заголовок». Ключ: <code>apikey</code>. Значение:'+fldc('pK','Значение для apikey',SBK())+'</li>'+
+      '<li>«Тело запроса» → <b>«Форма»</b>. Добавь четыре поля типа «Текст»:<div style="margin:6px 0"><code>k</code> — вставь свой ключ:'+fldc('pS','Ключ',key_)+'<code>amount</code> — выбери переменную <b>«Сумма»</b><br><code>merchant</code> — переменную <b>«Продавец»</b><br><code>card</code> — переменную <b>«Карта или пропуск»</b></div></li>'+
+      '<li>Нажми «Готово». Всё.</li></ol>'+
+      '<button class="btn" id="tst">🧪 Проверить связь</button><div class="sub" style="margin-top:10px">Счёт выбирается по названию карты: назови счёт в «Мы» так же, как банк карты (Freedom, Kaspi). Категория ставится сама по магазину; незнакомые попадут в «Другое», их видно в «Все операции» → «Без категории». Покупки в валюте пересчитываются в тенге по курсу дня.<br><br>Ключ никому не показывай: с ним можно добавить оплату в твой учёт.</div>',
+    s=>{bindCp(s);q(s,'tst').onclick=async()=>{const b=q(s,'tst');b.disabled=true;b.textContent='Проверяю…';
+        try{const r=await fetch(url,{method:'POST',headers:{apikey:SBK()},body:new URLSearchParams({k:key_,amount:'',merchant:'__test',card:''})}),j=await r.json();
+          if(j==='ok')await payPull();else toast('Не сработало: '+String(j&&j.message||j).slice(0,80))}catch(e){toast('Нет связи с базой')}
+        b.disabled=false;b.textContent='🧪 Проверить связь'}});
+    return;
+  }
+  const base=location.origin+location.pathname+'?pay=&m=&c=';
+  sheet('<h3>📱 Apple Pay → «Мы»</h3><div class="sub">После оплаты телефоном «Команды» откроют «Мы», и трата сразу запишется на счёт с категорией. Настраивается один раз:</div>'+ol+head+
+    '<li>Добавь действие <b>«Текст»</b> и вставь ссылку:'+fldc('pU','Ссылка',base)+'Сразу после <code>pay=</code> вставь переменную <b>«Сумма»</b>, после <code>m=</code> — <b>«Продавец»</b>, после <code>c=</code> — <b>«Карта или пропуск»</b>.</li>'+
+    '<li>Добавь действие <b>«Открыть URL»</b> (на вход — этот текст). «Готово».</li></ol>'+
+    '<div class="sub">Если ссылка откроется в Safari, а не в приложении с экрана «Домой», войди там один раз в тот же аккаунт.</div>'+
+    '<details style="margin-top:14px"><summary style="cursor:pointer;font-weight:700">Чтобы приложение не открывалось после оплаты</summary><div class="sub" style="margin-top:8px">Тихий режим: iPhone отправляет оплату прямо в базу, и она записывается сама. Для этого один раз нужно добавить в базу Supabase маленькую функцию:<br>1. Открой supabase.com → свой проект → слева «SQL Editor».<br>2. Вставь код и нажми «Run».<br>3. Вернись сюда и открой это окно заново — появится новая инструкция.</div><textarea id="pQ" readonly style="width:100%;min-height:90px;margin-top:8px;font-size:11px;border-radius:12px;border:1px solid var(--line);background:var(--card2);color:var(--text);padding:8px">'+esc(PAY_SQL)+'</textarea><button class="btn sec" data-cp="pQ" style="margin-top:8px">Скопировать код</button></details>',
+  bindCp);
 }
 
 /* --- быстрый ввод: клавиатура, расход/доход/перевод --- */
@@ -1807,7 +1905,7 @@ function moneyTab(){
   h+=deckHtml(A,sel,per,p1,p2);
   h+='<div class="seg">'+['m','p','d','a'].map(k=>'<button class="'+(per===k?'on':'')+'" data-act="mper" data-k="'+k+'">'+PERS[k]+'</button>').join('')+'</div>';
   h+='<div class="qbtns"><button class="p" data-act="mexp">− Расход</button><button data-act="minc">+ Доход</button><button data-act="mtr">⇄ Перевод</button></div><button class="btn sec" data-act="mall" data-k="all" style="background:var(--card)">📋 Все операции'+(myTx().length?' · '+myTx().length:'')+'</button><button class="btn sec" data-act="mstmt" style="background:var(--card)">📄 Загрузить выписку Kaspi / Freedom</button><div style="text-align:center;margin-top:-4px"><button class="lnk" data-act="mshare" style="font-size:14px">📲 Отправлять выписку прямо из банка через «Поделиться»</button></div>';
-  h+=catsHtml(sel,per,p1,p2)+tgHtml()+nextPlanHtml()+depositsHtml()+expectHtml()+buyHtml()+upcomingHtml()+dynHtml(sel)+opsHtml(sel,per,p1,p2)+goalsHtml()+debtsHtml()+capitalHtml();
+  h+=catsHtml(sel,per,p1,p2)+payHtml()+tgHtml()+nextPlanHtml()+depositsHtml()+expectHtml()+buyHtml()+upcomingHtml()+dynHtml(sel)+opsHtml(sel,per,p1,p2)+goalsHtml()+debtsHtml()+capitalHtml();
   h+='<div style="text-align:center"><button class="lnk" data-act="mreset" style="color:var(--mute);font-weight:600">🧹 Начать учёт денег заново'+(pcfg(me).mStart?' · сейчас с '+dLabel(pcfg(me).mStart):'')+'</button></div>';
   if(!ibx.length)h+='<div class="card"><div class="shead" style="margin:0"><div><h3>📥 Новые оплаты</h3><div class="sub">Пуши и SMS банка, выписки, Apple Pay через «Команды»</div></div><button class="lnk" data-act="minbox">Настроить</button></div></div>';
   return '<div class="wrap">'+h+'</div>';
@@ -1837,6 +1935,7 @@ function moneyAct(a,el,id){
     case 'mnewbuy':buyForm(null);return true;
     case 'mmust':mustForm();return true;
     case 'mtg':tgForm();return true;
+    case 'mapay':applePayHelp();return true;
     case 'mbuy':buyForm(get(id));return true;
     case 'mgotb':gotBuy(id);return true;
     case 'mnewdep':accForm(null,null,'dep');return true;
