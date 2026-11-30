@@ -1308,6 +1308,9 @@ function payRecord(x,id,at,rates){
   // эту же оплату уже записал Telegram-бот — вторую запись не делаем
   const twin=all('tx').find(q=>q.owner===me&&q.data.src==='tg'&&!q.data.tw&&q.data.d===d&&q.data.t===t&&(v.fx?!!q.data.fx&&q.data.fx.c===v.fx.c&&Math.abs(q.data.fx.a-v.fx.a)<.005:!q.data.fx&&Math.abs(q.data.a-a)<.005));
   if(twin){put(twin.id,'tx',twin.owner,Object.assign({},twin.data,{tw:1}));return twin.data}
+  const mins=h=>{const p=String(h||'').split(':');return (+p[0]||0)*60+(+p[1]||0)};
+  const same=all('tx').find(q=>q.id!==id&&q.owner===me&&q.data.src==='pay'&&q.data.d===d&&q.data.t===t&&q.data.note===m&&Math.abs(mins(q.data.time)-mins(time))<=2&&(v.fx?!!q.data.fx&&q.data.fx.c===v.fx.c&&Math.abs(q.data.fx.a-v.fx.a)<.005:!q.data.fx&&Math.abs(q.data.a-a)<.005));
+  if(same)return same.data;
   let acc=payAcc(x.card);
   if(!acc&&!accts().length){const aid='acct-'+uid();put(aid,'acct',me,{name:String(x.card||'').trim().slice(0,30)||'Карта',emo:'💳',col:ACOLS[0],start:0,ord:Date.now(),type:'card'});acc=get(aid)}
   const s=autoSort({a,fx:v.fx,m,t,op:v.inc?'in':'buy',raw:v.inc?m+' возврат':m},acc?acc.id:''),data={fx:v.fx||null,t,a,cat:s.cat||'Другое',note:m,d,time,shared:false,acc:acc?acc.id:'',to:'',bud:s.bud||'',src:'pay'};
@@ -1345,16 +1348,15 @@ async function applePayHelp(){
   const ol='<ol style="padding-left:20px;margin:8px 0 12px;line-height:1.55;font-size:15px">',head='<li>На iPhone открой «Команды» → внизу «Автоматизация» → «+» → <b>«Транзакция»</b>.</li><li>Отметь свои карты, выбери <b>«Запускать сразу»</b> → «Далее» → «Новая пустая автоматизация».</li>';
   if(ready){
     let kk=get('paykey-'+me);if(!kk||!kk.data||!kk.data.k){const b=new Uint8Array(20);crypto.getRandomValues(b);put('paykey-'+me,'paykey',me,{k:[...b].map(x=>x.toString(16).padStart(2,'0')).join('')});kk=get('paykey-'+me)}
-    const url=SBU()+'/rest/v1/rpc/pay_in',key_=kk.data.k;
+    const url=SBU()+'/rest/v1/rpc/pay_in?apikey='+SBK(),key_=kk.data.k;
     sheet('<h3>📱 Apple Pay → «Мы»</h3><div class="sub">После оплаты телефоном iPhone сам отправит сумму, магазин и карту в «Мы». Приложение открывать не нужно: трата появится на счёте с категорией. Настраивается один раз, минуты за три.</div>'+ol+head+
       '<li>Добавь действие <b>«Получить содержимое URL»</b>. В поле URL вставь адрес:'+fldc('pU','Адрес',url)+'</li>'+
       '<li>Нажми стрелку <b>›</b> справа от адреса, чтобы раскрыть настройки. «Метод» → <b>POST</b>.</li>'+
-      '<li>«Заголовки» → «Добавить новый заголовок». Ключ: <code>apikey</code>. Значение:'+fldc('pK','Значение для apikey',SBK())+'</li>'+
       '<li>«Тело запроса» → <b>«Форма»</b>. Добавь четыре поля типа «Текст»:<div style="margin:6px 0"><code>k</code> — вставь свой ключ:'+fldc('pS','Ключ',key_)+'<code>amount</code> — выбери переменную <b>«Сумма»</b><br><code>merchant</code> — переменную <b>«Продавец»</b><br><code>card</code> — переменную <b>«Карта или пропуск»</b></div></li>'+
-      '<li>Нажми «Готово». Всё.</li></ol>'+
+      '<li>Нажми «Готово». Всё. Если раньше делал автоматизацию с «Открыть URL» — удали её, эта её заменяет.</li></ol>'+
       '<button class="btn" id="tst">🧪 Проверить связь</button><div class="sub" style="margin-top:10px">Счёт выбирается по названию карты: назови счёт в «Мы» так же, как банк карты (Freedom, Kaspi). Категория ставится сама по магазину; незнакомые попадут в «Другое», их видно в «Все операции» → «Без категории». Покупки в валюте пересчитываются в тенге по курсу дня.<br><br>Ключ никому не показывай: с ним можно добавить оплату в твой учёт.</div>',
     s=>{bindCp(s);q(s,'tst').onclick=async()=>{const b=q(s,'tst');b.disabled=true;b.textContent='Проверяю…';
-        try{const r=await fetch(url,{method:'POST',headers:{apikey:SBK()},body:new URLSearchParams({k:key_,amount:'',merchant:'__test',card:''})}),j=await r.json();
+        try{const r=await fetch(url,{method:'POST',body:new URLSearchParams({k:key_,amount:'',merchant:'__test',card:''})}),j=await r.json();
           if(j==='ok')await payPull();else toast('Не сработало: '+String(j&&j.message||j).slice(0,80))}catch(e){toast('Нет связи с базой')}
         b.disabled=false;b.textContent='🧪 Проверить связь'}});
     return;
