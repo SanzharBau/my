@@ -1808,6 +1808,16 @@ function opsHtml(sel,per,p1,p2){
 /* --- все операции: поиск, фильтры, быстрая правка --- */
 const plural=(n,f)=>{const a=Math.abs(n)%100,b=a%10;return a>10&&a<20?f[2]:b===1?f[0]:b>1&&b<5?f[1]:f[2]};
 let opsSt=null;
+const depOwnTx=()=>all('tx').filter(t=>t.owner===me&&t.data.src==='stmt'&&(t.data.t==='exp'||t.data.t==='inc')&&/депозит|вклад|накопительн|копилк|deposit/i.test(t.data.note||'')&&!/вознагражд|процент|interest|комисси/i.test(t.data.note||''));
+async function depOwnClean(){
+  const L=depOwnTx();if(!L.length)return;
+  if(!confirm('Удалить '+L.length+' переводов на свой депозит и обратно? Копия сохранится, её можно будет вернуть.'))return;
+  const bid='backup-'+me+'-'+Date.now(),rows=L.map(r=>({id:r.id,kind:r.kind,owner:r.owner,data:r.data}));
+  const {error}=await sb.from('items').upsert({id:bid,kind:'backup',owner:me,data:{at:new Date().toISOString(),n:rows.length,rows},updated_at:new Date().toISOString()});
+  if(error){toast('Не смог сохранить копию, ничего не удалил: '+error.message);return}
+  items.set(bid,{id:bid,kind:'backup',owner:me,data:{at:new Date().toISOString(),n:rows.length,rows:[]}});
+  if(await bulkDel(L.map(x=>x.id))){toast('Убрал переводов на депозит: '+L.length);opsAll()}
+}
 function opsAll(st0){
   const st=opsSt=Object.assign({q:'',src:'all',typ:'all',acc:'all',cat:'',from:'',to:'',lab:'',n:60,open:'',top:0},opsSt||{},st0||{});
   if(st.acc!=='all'&&!accOf(st.acc))st.acc='all';
@@ -1835,11 +1845,13 @@ function opsAll(st0){
   sheet('<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><h3 style="margin:0;flex:1">📋 Все операции</h3><button class="ibtn" id="oX" style="background:var(--card2);width:36px;height:36px">✕</button></div><div class="fld" style="margin-bottom:8px"><input id="oQ" type="search" placeholder="Поиск: магазин, категория или сумма" value="'+esc(st.q)+'"></div><div id="oF"></div><div id="oL"></div>',s=>{
     const chipRow=(key,list)=>'<div class="hscroll">'+list.map(([k,l])=>'<button class="chip'+(st[key]===k?' on':'')+'" data-f="'+key+'" data-k="'+esc(k)+'" style="flex:none">'+esc(l)+'</button>').join('')+'</div>';
     const drawF=()=>{const T=myTx(),A=accts(),has=k=>T.some(t=>srcOf(t)===k);let h='';
+      const dn=depOwnTx().length;if(dn)h+='<div class="hscroll"><button class="chip" id="oD" style="flex:none">🧹 Убрать переводы на свой депозит · '+dn+'</button></div>';
       if(st.cat||st.from)h+='<div class="hscroll"><button class="chip on" id="oC" style="flex:none">✕ '+esc([st.cat?catIco(st.cat)+' '+st.cat:'',st.from?st.lab||dLabel(st.from)+' — '+dLabel(st.to):''].filter(Boolean).join(' · '))+'</button></div>';
       if(has('stmt')||has('tg')||st.src!=='all')h+=chipRow('src',[['all','Все'],['stmt','📄 Из выписок'],['hand','✍️ Вручную']].concat(has('tg')||st.src==='tg'?[['tg','🤖 Из Telegram']]:[]));
       h+=chipRow('typ',[['all','Все виды'],['exp','↗ Расходы'],['inc','↙ Доходы'],['tr','⇄ Переводы'],['q','❓ Без категории']]);
       if(A.length>1)h+=chipRow('acc',[['all','Все счета']].concat(A.map(a=>[a.id,(a.data.emo||'💳')+' '+a.data.name])));
       q(s,'oF').innerHTML=h;
+      if(q(s,'oD'))q(s,'oD').onclick=depOwnClean;
       if(q(s,'oC'))q(s,'oC').onclick=()=>{st.cat='';st.from='';st.to='';st.n=60;st.open='';drawF();drawL()};
       s.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{st[b.dataset.f]=b.dataset.k;st.n=60;st.open='';drawF();drawL()})};
     const drawL=()=>{const L=flt(),lim=L.slice(0,st.n),sum=k=>L.filter(t=>t.data.t===k).reduce((a,t)=>a+t.data.a,0),e=sum('exp'),i=sum('inc');
