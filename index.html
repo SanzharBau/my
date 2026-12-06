@@ -865,6 +865,8 @@ function parseBank(text,stmt){
     const U='[А-ЯЁӘІҢҒҮҰҚӨҺ]',hm=String(text).match(new RegExp('за период[^\\n]*\\n\\s*('+U+')'+U+'+ ('+U+')'+U+'+\\s*\\n'))||String(text).match(new RegExp('Вкладчик:\\s*('+U+')\\S*\\s+('+U+')'));
     if(hm){const re=new RegExp('ФИО:\\s*'+hm[1]+'\\.\\s*'+hm[2]+'\\.');out.forEach(r=>{if(r.frd&&r.t==='inc'&&!r.own&&re.test(r.raw)){r.own='со своего счёта в другом банке — это не доход';r.m='Со своего счёта'+(/CASPKZKA/.test(r.raw)?' в Kaspi':' в другом банке')}})}
   }
+  // переводы на депозит/вклад/копилку и обратно (любой банк) — не расход и не доход; проценты по вкладу остаются доходом
+  out.forEach(r=>{if(!r.own&&/депозит|вклад|накопительн|копилк|deposit/i.test(r.raw)&&!/вознагражд|процент|interest|комисси/i.test(r.raw))r.own=r.t==='inc'?'со своего депозита — это не доход':'на свой депозит — это не расход'});
   return out;
 }
 /* ====== выписка Kaspi / Freedom: чтение PDF и авторазбор ====== */
