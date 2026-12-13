@@ -313,6 +313,9 @@ const items=new Map();
 const get=id=>items.get(id);
 const all=k=>[...items.values()].filter(i=>i.kind===k);
 const other=()=>me==='a'?'b':'a';
+const uidMe=()=>session&&session.user?session.user.id:null;
+// «кто я» на этом устройстве запоминается для каждого аккаунта отдельно
+function setMe(v){me=v;LS.set('me',v);if(uidMe())LS.set('me-'+uidMe(),v)}
 const cfg=()=>Object.assign({nameA:'Он',nameB:'Она',emoA:'🧔',emoB:'👩',fem:'b',intim:false,cycleLen:28,periodLen:5},(get('cfg')||{}).data);
 const pcfg=o=>Object.assign({hideBal:false,waterGoal:2000},(get('pcfg-'+o)||{}).data);
 const nameOf=o=>cfg()[o==='a'?'nameA':'nameB'];
@@ -336,7 +339,7 @@ function subscribe(){
   }).subscribe();
 }
 async function put(id,kind,owner,data){
-  const row={id,kind,owner,data,updated_at:new Date().toISOString()};
+  const row={id,kind,owner,data,updated_at:new Date().toISOString()};if(uidMe())row.user_id=uidMe();
   const prev=items.get(id);items.set(id,Object.assign({},prev||{},row));render();
   const {error}=await sb.from('items').upsert(row);
   if(error){toast('Не сохранилось: '+error.message);if(prev)items.set(id,prev);else items.delete(id);render()}
@@ -435,6 +438,50 @@ function intimForm(){
   s=>{let p='Да';chips(q(s,'fP'),[['Да','🛡'],['Нет','—']],p,n=>p=n);q(s,'ok').onclick=()=>{put('intim-'+uid(),'intim','both',{d:q(s,'fD').value||day,prot:p,note:q(s,'fN').value.trim()});close_()}});
 }
 
+/* ====== личные аккаунты: каждый видит только свои записи ====== */
+// SQL для Supabase: копия таблицы, все прежние записи — этому аккаунту, ключ (user_id, id), защита строк (RLS)
+const OWN_SQL=u=>`-- «Мы»: личные аккаунты. Каждый видит только свои записи.
+begin;
+-- 1) копия всех записей на всякий случай (через приложение её никто не прочитает)
+create table if not exists public.items_backup_20261213 as select * from public.items;
+alter table public.items_backup_20261213 enable row level security;
+-- 2) у каждой записи — владелец; все прежние записи остаются этому аккаунту
+alter table public.items add column if not exists user_id uuid;
+alter table public.items alter column user_id drop default;
+alter table public.items alter column user_id type uuid using nullif(user_id::text, '')::uuid;
+update public.items set user_id = '${u}' where user_id is null;
+alter table public.items alter column user_id set default auth.uid();
+alter table public.items alter column user_id set not null;
+-- 3) одинаковые служебные записи у разных людей не мешают друг другу
+do $$ declare c text; begin
+  select conname into c from pg_constraint where conrelid = 'public.items'::regclass and contype = 'p';
+  if c is not null then execute format('alter table public.items drop constraint %I', c); end if;
+end $$;
+alter table public.items add primary key (user_id, id);
+-- 4) защита: читать и менять можно только свои записи
+alter table public.items enable row level security;
+do $$ declare p text; begin
+  for p in select policyname from pg_policies where schemaname = 'public' and tablename = 'items' loop
+    execute format('drop policy %I on public.items', p);
+  end loop;
+end $$;
+create policy "only own rows" on public.items for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+commit;
+select 'готово' as result, count(*) as records from public.items where user_id = '${u}';`;
+function ownForm(){
+  const u=uidMe(),link=location.origin+location.pathname;if(!u)return;
+  const copy=async(v,el)=>{try{await navigator.clipboard.writeText(v);toast('Скопировано')}catch(e){if(el){el.focus();el.select()}toast('Выдели и скопируй')}};
+  sheet('<h3>👥 Своё приложение для другого человека</h3><div class="sub">Каждый входит со своей почтой и видит только свои записи. Твои записи остаются у тебя, она их не увидит, а ты не увидишь её.</div>'+
+    '<div class="sub" style="margin-top:10px"><b>Шаг 1. Включить защиту (один раз).</b><br>1. Открой supabase.com → свой проект → слева «SQL Editor».<br>2. Нажми «Скопировать код» ниже, вставь его туда и нажми «Run».<br>3. Внизу должно появиться «готово» и число твоих записей.</div>'+
+    '<textarea id="oQ" readonly style="width:100%;min-height:90px;margin-top:8px;font-size:11px;border-radius:12px;border:1px solid var(--line);background:var(--card2);color:var(--text);padding:8px">'+esc(OWN_SQL(u))+'</textarea><button class="btn sec" id="oC" style="margin-top:8px">Скопировать код</button>'+
+    '<div class="sub" style="margin-top:14px"><b>Шаг 2. Отправь ей ссылку.</b><br>Пусть откроет её, введёт свою почту и придуманный пароль и нажмёт «Создать аккаунт». Если придёт письмо — подтвердить почту и нажать «Войти».</div>'+
+    '<input id="oL" readonly value="'+esc(link)+'" style="width:100%;margin-top:8px"><button class="btn sec" id="oS" style="margin-top:8px">Отправить ссылку</button>'+
+    '<div class="sub" style="margin-top:10px">Важно: сначала шаг 1, потом шаг 2.</div>',
+  s=>{q(s,'oC').onclick=()=>copy(q(s,'oQ').value,q(s,'oQ'));
+    q(s,'oS').onclick=()=>{const t='Это приложение «Мы» — заходи со своей почтой, твои записи будут видны только тебе: '+link;if(navigator.share)navigator.share({text:t}).catch(()=>{});else copy(t,q(s,'oL'))}});
+}
+
 /* ====== настройки ====== */
 function settings(){
   const c=cfg(),pc=pcfg(me),ti=LS.get('theme',0);
@@ -449,6 +496,7 @@ function settings(){
     '<label class="sw"><span>Раздел «Близость» во «Вместе» (только 18+)</span><input type="checkbox" id="iN" '+(c.intim?'checked':'')+'></label>'+
     '<button class="btn" id="ok" style="margin-top:8px">Сохранить</button>'+
     '<div style="height:8px"></div><button class="btn sec" id="bal">Указать мой баланс</button>'+
+    '<div style="height:8px"></div><button class="btn sec" id="acc">👥 Дать приложение другому человеку</button>'+
     '<button class="danger" id="out">Выйти из аккаунта</button>',
   s=>{
     let t=ti,dev=me,fem=c.fem;
@@ -460,9 +508,10 @@ function settings(){
       const nc=Object.assign({},c,{nameA:q(s,'nA').value.trim()||'Он',nameB:q(s,'nB').value.trim()||'Она',emoA:q(s,'eA').value.trim()||'🧔',emoB:q(s,'eB').value.trim()||'👩',fem,cycleLen:Math.min(45,Math.max(18,parseInt(q(s,'cL').value)||28)),intim:q(s,'iN').checked});
       put('cfg','cfg',null,nc);
       put('pcfg-'+me,'pcfg',me,Object.assign({},pc,{hideBal:q(s,'hB').checked,waterGoal:Math.max(500,parseInt(q(s,'wG').value)||2000)}));
-      if(dev!==me){me=dev;LS.set('me',me);applyTheme()}
+      if(dev!==me){setMe(dev);applyTheme()}
       close_();render();};
     q(s,'bal').onclick=balForm;
+    q(s,'acc').onclick=ownForm;
     q(s,'out').onclick=async()=>{if(!confirm('Выйти?'))return;await sb.auth.signOut();location.reload()};
   });
 }
@@ -1211,7 +1260,7 @@ function moneyReset(){
       if(!confirm('Вернуть записи из копии? Они добавятся к тому, что есть сейчас.'))return;close_();
       const {data,error}=await sb.from('items').select('*').eq('id',rst.dataset.b).limit(1);
       const rows=!error&&data&&data[0]&&data[0].data.rows||[];if(!rows.length){toast('Копия пустая или не открылась');return}
-      for(let i=0;i<rows.length;i+=200){const {error:e2}=await sb.from('items').upsert(rows.slice(i,i+200).map(r=>Object.assign({updated_at:new Date().toISOString()},r)));if(e2){toast('Не всё вернулось: '+e2.message);break}}
+      for(let i=0;i<rows.length;i+=200){const {error:e2}=await sb.from('items').upsert(rows.slice(i,i+200).map(r=>Object.assign({updated_at:new Date().toISOString()},r,uidMe()?{user_id:uidMe()}:{})));if(e2){toast('Не всё вернулось: '+e2.message);break}}
       await loadAll();toast('Возвращено записей: '+rows.length)};
     q(s,'ok').onclick=async()=>{
       if(!confirm('Точно удалить '+tx.length+' операций, '+myAcc.length+' счетов и '+ib.length+' новых оплат? Копия сохранится, её можно будет вернуть.'))return;
@@ -1219,7 +1268,7 @@ function moneyReset(){
       const rows=[...tx,...ib,...bud,...myAcc];
       // резервная копия: всё удаляемое сохраняется одной записью, её можно вернуть
       const bid='backup-'+me+'-'+Date.now();
-      const {error}=await sb.from('items').upsert({id:bid,kind:'backup',owner:me,data:{at:new Date().toISOString(),n:rows.length,rows:rows.map(r=>({id:r.id,kind:r.kind,owner:r.owner,data:r.data}))},updated_at:new Date().toISOString()});
+      const {error}=await sb.from('items').upsert({id:bid,kind:'backup',owner:me,...(uidMe()?{user_id:uidMe()}:{}),data:{at:new Date().toISOString(),n:rows.length,rows:rows.map(r=>({id:r.id,kind:r.kind,owner:r.owner,data:r.data}))},updated_at:new Date().toISOString()});
       if(error){toast('Не смог сохранить копию, ничего не удалил: '+error.message);return}
       items.set(bid,{id:bid,kind:'backup',owner:me,data:{at:new Date().toISOString(),n:rows.length,rows:[]}});
       all('backup').filter(b=>b.owner===me&&b.id!==bid).sort((a,b)=>b.id.localeCompare(a.id)).slice(2).forEach(b=>del(b.id));
@@ -1813,7 +1862,7 @@ async function depOwnClean(){
   const L=depOwnTx();if(!L.length)return;
   if(!confirm('Удалить '+L.length+' переводов на свой депозит и обратно? Копия сохранится, её можно будет вернуть.'))return;
   const bid='backup-'+me+'-'+Date.now(),rows=L.map(r=>({id:r.id,kind:r.kind,owner:r.owner,data:r.data}));
-  const {error}=await sb.from('items').upsert({id:bid,kind:'backup',owner:me,data:{at:new Date().toISOString(),n:rows.length,rows},updated_at:new Date().toISOString()});
+  const {error}=await sb.from('items').upsert({id:bid,kind:'backup',owner:me,...(uidMe()?{user_id:uidMe()}:{}),data:{at:new Date().toISOString(),n:rows.length,rows},updated_at:new Date().toISOString()});
   if(error){toast('Не смог сохранить копию, ничего не удалил: '+error.message);return}
   items.set(bid,{id:bid,kind:'backup',owner:me,data:{at:new Date().toISOString(),n:rows.length,rows:[]}});
   if(await bulkDel(L.map(x=>x.id))){toast('Убрал переводов на депозит: '+L.length);opsAll()}
@@ -2047,16 +2096,16 @@ function setupScreen(){
   s=>q(s,'ok').onclick=()=>{const u=q(s,'sU').value.trim(),k=q(s,'sK').value.trim();if(!u||!k)return;LS.set('sbUrl',u);LS.set('sbKey',k);boot()});
 }
 function authScreen(){
-  gate('<h1>💞 Мы</h1><div class="sub">Один общий аккаунт на двоих: войдите на обоих телефонах с одной почтой и паролем.</div>'+fld('aE','Почта','','type="email" autocomplete="username" autocapitalize="off"')+fld('aP','Пароль','','type="password" autocomplete="current-password"')+'<button class="btn" id="in">Войти</button><button class="btn sec" id="up">Создать аккаунт пары</button><div class="sub" id="msg"></div>'+(CFG.url?'':'<a href="#" id="reset" class="sub" style="text-align:center">изменить подключение</a>'),
+  gate('<h1>💞 Мы</h1><div class="sub">У каждого свой аккаунт: заходи со своей почтой и паролем. Твои записи видишь только ты. Если вы пара и хотите всё общее — войдите на обоих телефонах с одной почтой.</div>'+fld('aE','Почта','','type="email" autocomplete="username" autocapitalize="off"')+fld('aP','Пароль','','type="password" autocomplete="current-password"')+'<button class="btn" id="in">Войти</button><button class="btn sec" id="up">Создать аккаунт</button><div class="sub" id="msg"></div>'+(CFG.url?'':'<a href="#" id="reset" class="sub" style="text-align:center">изменить подключение</a>'),
   s=>{const m=q(s,'msg');
     q(s,'in').onclick=async()=>{m.textContent='Вход…';const {error}=await sb.auth.signInWithPassword({email:q(s,'aE').value.trim(),password:q(s,'aP').value});if(error)m.textContent='Ошибка: '+error.message};
-    q(s,'up').onclick=async()=>{if(q(s,'aP').value.length<6){m.textContent='Пароль минимум 6 символов';return}m.textContent='Создаю…';const {data,error}=await sb.auth.signUp({email:q(s,'aE').value.trim(),password:q(s,'aP').value});if(error)m.textContent='Ошибка: '+error.message;else if(!data.session)m.textContent='Готово. Подтверди почту по письму и нажми «Войти».'};
+    q(s,'up').onclick=async()=>{if(q(s,'aP').value.length<6){m.textContent='Пароль минимум 6 символов';return}m.textContent='Создаю…';const {data,error}=await sb.auth.signUp({email:q(s,'aE').value.trim(),password:q(s,'aP').value,options:{emailRedirectTo:location.origin+location.pathname}});if(error)m.textContent='Ошибка: '+error.message;else if(!data.session)m.textContent='Готово. Подтверди почту по письму и нажми «Войти».'};
     const r=q(s,'reset');if(r)r.onclick=e=>{e.preventDefault();LS.set('sbUrl','');LS.set('sbKey','');setupScreen()}});
 }
 function whoScreen(){
   const c=cfg();
   gate('<h1>Кто ты?</h1><div class="sub">Выбери себя на этом телефоне. Потом можно поменять в настройках.</div><div class="who"><button id="wa" style="background:var(--a)">'+esc(c.emoA)+'<br>'+esc(c.nameA)+'</button><button id="wb" style="background:var(--b)">'+esc(c.emoB)+'<br>'+esc(c.nameB)+'</button></div>',
-  s=>{q(s,'wa').onclick=()=>{me='a';LS.set('me','a');start()};q(s,'wb').onclick=()=>{me='b';LS.set('me','b');start()}});
+  s=>{q(s,'wa').onclick=()=>{setMe('a');start()};q(s,'wb').onclick=()=>{setMe('b');start()}});
 }
 function start(){$('#tabbar').style.display='';tab='todo';captureUrl();if(SHARED)tab='money';render();takeShared();setTimeout(tgPoll,1200)}
 
@@ -2068,6 +2117,7 @@ async function boot(){
   try{sb=window.supabase.createClient(url,k,{auth:{persistSession:true,autoRefreshToken:true}})}catch(e){LS.set('sbUrl','');return setupScreen()}
   sb.auth.onAuthStateChange((ev,s)=>{
     const was=!!session;session=s;
+    if(s&&!was&&s.user){const u=s.user.id,pm=LS.get('me-'+u,null),lu=LS.get('meUid',null);if(pm)me=pm;else if(lu&&lu!==u)me=null;else if(me)LS.set('me-'+u,me);LS.set('meUid',u)}
     if(s&&!was)setTimeout(async()=>{await loadAll();subscribe();me?start():whoScreen()},0);
     if(!s&&was)setTimeout(authScreen,0);
   });
