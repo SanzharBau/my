@@ -228,6 +228,8 @@ html.calm .btn.sec{background:var(--card2);color:var(--text)}
 .qbtns{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .qbtns button{appearance:none;border:0;border-radius:16px;height:48px;font:inherit;font-weight:700;background:var(--card);color:var(--text);cursor:pointer}
 .qbtns button.p{background:var(--acc);color:#fff}
+.qbtns.q2{grid-template-columns:1fr 1fr;margin-top:-4px}.qbtns.q2 button{height:44px;font-weight:600;font-size:14px}
+.mrowbtn{display:flex;align-items:center;gap:12px;width:100%;appearance:none;border:0;background:var(--card2);color:var(--text);border-radius:16px;padding:12px 14px;margin-bottom:8px;font:inherit;text-align:left;cursor:pointer}.mrowbtn .ico{font-size:22px}.mrowbtn>span:nth-child(2){flex:1;display:flex;flex-direction:column;gap:2px}.mrowbtn .go{color:var(--mute);font-size:20px}
 .hscroll{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 6px;scrollbar-width:none}
 .hscroll::-webkit-scrollbar{display:none}
 .hscroll>*{flex:none}
@@ -1963,23 +1965,54 @@ function capitalHtml(){
 }
 function moneyTab(){
   const A=accts(),sel=accSel(),per=mPer(),[p1,p2]=perRange(per),ibx=inbox();
-  let h='<div class="mhd"><h1>Деньги</h1><button class="ibtn" data-act="minbox" aria-label="Новые оплаты">📥'+(ibx.length?'<span class="bdg">'+ibx.length+'</span>':'')+'</button><button class="ibtn" data-act="set">⚙︎</button></div>';
+  let h='<div class="mhd"><h1>Деньги</h1><button class="ibtn" data-act="minbox" aria-label="Новые оплаты">📥'+(ibx.length?'<span class="bdg">'+ibx.length+'</span>':'')+'</button><button class="ibtn" data-act="mset" aria-label="Настройки денег">⚙︎</button></div>';
   if(ibx.length){const sum=ibx.reduce((s,i)=>s+(i.data.t==='inc'?0:i.data.a),0);
     h+='<div class="card inbox"><div class="shead"><div><h3>Новые оплаты · '+ibx.length+'</h3><div class="sub">ждут разбора</div></div><button class="lnk" data-act="minbox">+ Ещё</button></div><div class="big">'+fmt(sum)+'</div>'+
       ibx.slice(0,8).map(i=>{const r=mcat(i.data.m);return '<div class="item"><div class="ico">'+(r?catIco(r.cat):'🧾')+'</div><div class="nm" data-act="mibx" data-id="'+i.id+'"><div class="t">'+esc(i.data.m)+'</div><div class="s">'+dayRel(i.data.d)+(i.data.time?', '+i.data.time:'')+(r?' · '+esc(r.cat):'')+'</div></div><div class="amt" style="color:'+(i.data.t==='inc'?'#4ade80':'#fff')+'">'+(i.data.t==='inc'?'+':'−')+fmt(i.data.a)+'</div></div>'}).join('')+
       (ibx.length>8?'<div class="sub">и ещё '+(ibx.length-8)+'</div>':'')+'<div class="sub" style="margin-top:8px">Нажми на оплату — выбери счёт, бюджет и категорию.</div></div>'}
   h+=deckHtml(A,sel,per,p1,p2);
   h+='<div class="seg">'+['m','p','d','a'].map(k=>'<button class="'+(per===k?'on':'')+'" data-act="mper" data-k="'+k+'">'+PERS[k]+'</button>').join('')+'</div>';
-  h+='<div class="qbtns"><button class="p" data-act="mexp">− Расход</button><button data-act="minc">+ Доход</button><button data-act="mtr">⇄ Перевод</button></div><button class="btn sec" data-act="mall" data-k="all" style="background:var(--card)">📋 Все операции'+(myTx().length?' · '+myTx().length:'')+'</button><button class="btn sec" data-act="mstmt" style="background:var(--card)">📄 Загрузить выписку Kaspi / Freedom</button><div style="text-align:center;margin-top:-4px"><button class="lnk" data-act="mshare" style="font-size:14px">📲 Отправлять выписку прямо из банка через «Поделиться»</button></div>';
-  h+=catsHtml(sel,per,p1,p2)+payHtml()+tgHtml()+nextPlanHtml()+depositsHtml()+expectHtml()+buyHtml()+upcomingHtml()+dynHtml(sel)+opsHtml(sel,per,p1,p2)+goalsHtml()+debtsHtml()+capitalHtml();
-  h+='<div style="text-align:center"><button class="lnk" data-act="mreset" style="color:var(--mute);font-weight:600">🧹 Начать учёт денег заново'+(pcfg(me).mStart?' · сейчас с '+dLabel(pcfg(me).mStart):'')+'</button></div>';
-  if(!ibx.length)h+='<div class="card"><div class="shead" style="margin:0"><div><h3>📥 Новые оплаты</h3><div class="sub">Пуши и SMS банка, выписки, Apple Pay через «Команды»</div></div><button class="lnk" data-act="minbox">Настроить</button></div></div>';
+  h+='<div class="qbtns"><button class="p" data-act="mexp">− Расход</button><button data-act="minc">+ Доход</button><button data-act="mtr">⇄ Перевод</button></div>';
+  h+='<div class="qbtns q2"><button data-act="mall" data-k="all">📋 Все операции'+(myTx().length?' · '+myTx().length:'')+'</button><button data-act="mstmt">📄 Выписка</button></div>';
+  const soon=upSoon();
+  if(soon)h+=upcomingHtml();
+  h+=catsHtml(sel,per,p1,p2)+opsHtml(sel,per,p1,p2)+moreHtml(sel,soon);
   return '<div class="wrap">'+h+'</div>';
+}
+/* «Ещё»: редкие разделы свёрнуты, открываются по нажатию */
+function upSoon(){const t=todayKey(),lim=addDays(t,7);
+  return all('plan').some(p=>(p.owner===me||p.owner==='both')&&p.data.d&&p.data.d<=lim)||all('debt').some(x=>x.owner===me&&!x.data.done&&x.data.due&&x.data.due<=lim)}
+function moreHtml(sel,soon){
+  const A=accts(),dep=A.filter(a=>accType(a)!=='card').length,ex=exps_().length+all('debt').filter(x=>x.owner===me&&!x.data.done&&x.data.dir==='in').length;
+  const plans=all('plan').filter(p=>p.owner===me||p.owner==='both').length,debts=all('debt').filter(x=>x.owner===me&&!x.data.done).length;
+  const goals=all('goal').filter(g=>g.owner===me||g.owner==='both').length;
+  const S=[['up','🗓 Платежи',plans,upcomingHtml],['plan','🧭 План на месяц',0,nextPlanHtml],['goal','🐷 Накопления',goals,goalsHtml],['debt','🤝 Долги',debts,debtsHtml],
+    ['exp','💰 Жду деньги',ex,expectHtml],['buy','🛍 Купить',buys().length,buyHtml],['dep','🏦 Депозиты и наличные',dep,depositsHtml],['dyn','📈 Динамика трат',0,()=>dynHtml(sel)],['cap','🏛 Капитал',0,capitalHtml]]
+    .filter(x=>!(soon&&x[0]==='up'));
+  const open=LS.get('mOpen',[]);
+  let h='<div class="card"><div class="shead"><h3>Ещё</h3></div><div class="chips">'+S.map(x=>'<button class="chip'+(open.includes(x[0])?' on':'')+'" data-act="mmore" data-k="'+x[0]+'">'+x[1]+(x[2]?' · '+x[2]:'')+'</button>').join('')+'</div></div>';
+  S.forEach(x=>{if(open.includes(x[0]))h+=x[3]()});
+  return h;
+}
+function moneySettings(){
+  const ibx=inbox().length;
+  const row=(act,ico,t,sub)=>'<button class="mrowbtn" data-act="'+act+'"><span class="ico">'+ico+'</span><span><b>'+t+'</b><span class="sub">'+sub+'</span></span><span class="go">›</span></button>';
+  sheet('<h3>⚙︎ Деньги: настройки</h3><div class="sub" style="margin-bottom:12px">Как траты попадают в приложение и редкие действия.</div>'+
+    row('mapay','📱','Apple Pay','Оплаты телефоном записываются сами')+
+    row('mtg','🤖','Telegram-бот','Пересылай уведомления банка')+
+    row('mshare','📲','Выписка через «Поделиться»','Отправлять выписку прямо из банка')+
+    row('minbox','📥','Новые оплаты','Пуши и SMS банка'+(ibx?' · ждут разбора: '+ibx:''))+
+    row('mmust','🧭','Обязательные траты','Для плана на следующий месяц')+
+    row('set','👤','Общие настройки','Тема, имена, баланс, аккаунт')+
+    '<div style="text-align:center;margin-top:10px"><button class="lnk" data-act="mreset" style="color:var(--mute);font-weight:600">🧹 Начать учёт денег заново'+(pcfg(me).mStart?' · сейчас с '+dLabel(pcfg(me).mStart):'')+'</button></div>',
+  s=>s.querySelectorAll('[data-act]').forEach(b=>b.onclick=e=>{e.preventDefault();const a=b.dataset.act;if(a==='set'){settings();return}moneyAct(a,b,b.dataset.id)}));
 }
 function moneyAct(a,el,id){
   const sel=accSel(),selAcc=sel!=='all'?sel:undefined;
   switch(a){
     case 'mper':LS.set('mPer',el.dataset.k);render();return true;
+    case 'mset':moneySettings();return true;
+    case 'mmore':{const k=el.dataset.k,o=LS.get('mOpen',[]);LS.set('mOpen',o.includes(k)?o.filter(x=>x!==k):o.concat(k));render();return true}
     case 'msel':LS.set('accSel',id);render();return true;
     case 'macc':accForm(get(id));return true;
     case 'mnewacc':accForm(null);return true;
