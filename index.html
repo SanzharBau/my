@@ -228,6 +228,7 @@ html.calm .btn.sec{background:var(--card2);color:var(--text)}
 .qbtns{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .qbtns button{appearance:none;border:0;border-radius:16px;height:48px;font:inherit;font-weight:700;background:var(--card);color:var(--text);cursor:pointer}
 .qbtns button.p{background:var(--acc);color:#fff}
+.fab{position:fixed;right:16px;bottom:calc(env(safe-area-inset-bottom) + 84px);z-index:15;height:52px;padding:0 20px;border:0;border-radius:26px;background:var(--acc);color:#fff;font:inherit;font-weight:800;font-size:16px;box-shadow:0 6px 18px rgba(0,0,0,.25);cursor:pointer}.fab:active{transform:scale(.96)}
 .qbtns.q2{grid-template-columns:1fr 1fr;margin-top:-4px}.qbtns.q2 button{height:44px;font-weight:600;font-size:14px}
 .mrowbtn{display:flex;align-items:center;gap:12px;width:100%;appearance:none;border:0;background:var(--card2);color:var(--text);border-radius:16px;padding:12px 14px;margin-bottom:8px;font:inherit;text-align:left;cursor:pointer}.mrowbtn .ico{font-size:22px}.mrowbtn>span:nth-child(2){flex:1;display:flex;flex-direction:column;gap:2px}.mrowbtn .go{color:var(--mute);font-size:20px}
 .hscroll{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 6px;scrollbar-width:none}
@@ -276,6 +277,7 @@ html.calm .btn.sec{background:var(--card2);color:var(--text)}
 </div>
 <div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
 <div class="toast" id="toast"></div>
+<button class="fab" id="fab" style="display:none" aria-label="Записать трату">− Трата</button>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
@@ -1963,14 +1965,36 @@ function capitalHtml(){
   if(!accP&&!as.length&&!ls.length&&!owed&&!owe&&!sv)h+='<div class="empty">Добавь счета, квартиру, машину, кредиты и ипотеку — здесь будет видно, сколько вы реально стоите.</div>';
   return h+'</div></div>';
 }
+function acceptAllInbox(){
+  const L=inbox();if(!L.length)return;
+  const lastAcc=LS.get('lastAcc',''),def=accOf(lastAcc)?lastAcc:((accts().find(a=>accType(a)==='card')||{}).id||'');
+  let n=0,skip=0;
+  L.forEach(i=>{const x=i.data,r={m:x.m,raw:x.m,t:x.t==='inc'?'inc':'exp'},as=autoSort(r,'');
+    if(as.tr){skip++;return}
+    const m=mcat(x.m),acc=(m&&accOf(m.acc)?m.acc:def);
+    const d={t:r.t,a:x.a,cat:as.cat,note:x.m,d:x.d||todayKey(),shared:false,acc,to:'',bud:as.bud||(m&&m.bud)||''};
+    if(x.time)d.time=x.time;if(x.src)d.src=x.src==='hand'?'':x.src;if(!d.src)delete d.src;
+    put('tx-'+uid(),'tx',me,d);del(i.id);n++});
+  toast('Принято: '+n+(skip?' · '+skip+' переводов оставил на разбор':'')+'. Категории можно поправить в «Все операции»');
+  render();
+}
+function dailyHtml(){
+  const t=todayKey(),[m1,m2]=monthRange(t),left=diffDays(t,m2)+1;
+  const cards=accts().filter(a=>accType(a)==='card');if(!cards.length)return '';
+  const bal=cards.reduce((s,a)=>s+Math.max(0,accBal(a.id)),0);
+  const due=all('plan').filter(p=>(p.owner===me||p.owner==='both')&&p.data.d&&p.data.d>=t&&p.data.d<=m2&&!p.data.inc).reduce((s,p)=>s+(+p.data.a||0),0);
+  const free=bal-due,perDay=free/left;
+  const today=myTx().filter(x=>x.data.d===t&&x.data.t==='exp').reduce((s,x)=>s+x.data.a,0);
+  return '<div class="card day"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><div><div class="sub">Можно тратить в день</div><b style="font-size:22px;font-variant-numeric:tabular-nums" class="'+(perDay<0?'over':'')+'">'+fmt(Math.max(0,perDay))+'</b></div><div style="text-align:right"><div class="sub">Сегодня потрачено</div><b style="font-size:17px;font-variant-numeric:tabular-nums">'+fmt(today)+'</b></div></div><div class="sub" style="margin-top:6px">Остаток на картах'+(due?' за вычетом платежей до конца месяца':'')+' ÷ '+left+' дн. до конца месяца</div></div>';
+}
 function moneyTab(){
   const A=accts(),sel=accSel(),per=mPer(),[p1,p2]=perRange(per),ibx=inbox();
   let h='<div class="mhd"><h1>Деньги</h1><button class="ibtn" data-act="minbox" aria-label="Новые оплаты">📥'+(ibx.length?'<span class="bdg">'+ibx.length+'</span>':'')+'</button><button class="ibtn" data-act="mset" aria-label="Настройки денег">⚙︎</button></div>';
   if(ibx.length){const sum=ibx.reduce((s,i)=>s+(i.data.t==='inc'?0:i.data.a),0);
     h+='<div class="card inbox"><div class="shead"><div><h3>Новые оплаты · '+ibx.length+'</h3><div class="sub">ждут разбора</div></div><button class="lnk" data-act="minbox">+ Ещё</button></div><div class="big">'+fmt(sum)+'</div>'+
       ibx.slice(0,8).map(i=>{const r=mcat(i.data.m);return '<div class="item"><div class="ico">'+(r?catIco(r.cat):'🧾')+'</div><div class="nm" data-act="mibx" data-id="'+i.id+'"><div class="t">'+esc(i.data.m)+'</div><div class="s">'+dayRel(i.data.d)+(i.data.time?', '+i.data.time:'')+(r?' · '+esc(r.cat):'')+'</div></div><div class="amt" style="color:'+(i.data.t==='inc'?'#4ade80':'#fff')+'">'+(i.data.t==='inc'?'+':'−')+fmt(i.data.a)+'</div></div>'}).join('')+
-      (ibx.length>8?'<div class="sub">и ещё '+(ibx.length-8)+'</div>':'')+'<div class="sub" style="margin-top:8px">Нажми на оплату — выбери счёт, бюджет и категорию.</div></div>'}
-  h+=deckHtml(A,sel,per,p1,p2);
+      (ibx.length>8?'<div class="sub">и ещё '+(ibx.length-8)+'</div>':'')+'<button class="btn" data-act="mibxall" style="margin-top:10px">✓ Принять все · '+ibx.length+'</button><div class="sub" style="margin-top:8px">Категорию и счёт подставлю сам по прошлым оплатам. Чтобы выбрать вручную, нажми на оплату.</div></div>'}
+  h+=deckHtml(A,sel,per,p1,p2)+dailyHtml();
   h+='<div class="seg">'+['m','p','d','a'].map(k=>'<button class="'+(per===k?'on':'')+'" data-act="mper" data-k="'+k+'">'+PERS[k]+'</button>').join('')+'</div>';
   h+='<div class="qbtns"><button class="p" data-act="mexp">− Расход</button><button data-act="minc">+ Доход</button><button data-act="mtr">⇄ Перевод</button></div>';
   h+='<div class="qbtns q2"><button data-act="mall" data-k="all">📋 Все операции'+(myTx().length?' · '+myTx().length:'')+'</button><button data-act="mstmt">📄 Выписка</button></div>';
@@ -2012,6 +2036,7 @@ function moneyAct(a,el,id){
   switch(a){
     case 'mper':LS.set('mPer',el.dataset.k);render();return true;
     case 'mset':moneySettings();return true;
+    case 'mibxall':acceptAllInbox();return true;
     case 'mmore':{const k=el.dataset.k,o=LS.get('mOpen',[]);LS.set('mOpen',o.includes(k)?o.filter(x=>x!==k):o.concat(k));render();return true}
     case 'msel':LS.set('accSel',id);render();return true;
     case 'macc':accForm(get(id));return true;
@@ -2062,6 +2087,7 @@ function render(){
   applyTheme();
   document.documentElement.classList.toggle('calm',tab==='todo');
   document.querySelectorAll('#tabbar button').forEach(b=>{b.classList.toggle('act',b.dataset.t===tab);const L={todo:['📝','Дела'],me:[emoOf(me),'Я'],pt:[emoOf(other()),nameOf(other())],us:['💞','Вместе'],money:['💰','Деньги'],work:['🎯','Цели']}[b.dataset.t];if(L)b.innerHTML='<span class="e">'+esc(L[0])+'</span><span class="l">'+esc(L[1])+'</span>'});
+  const fb=$('#fab');if(fb)fb.style.display='';
   const y=window.scrollY;
   $('#app').innerHTML=(tab==='todo'?todoTab():tab==='money'?moneyTab():header()+(tab==='me'?personTab(me):tab==='pt'?personTab(other()):tab==='work'?workTab():usTab()))+'<div class="sync" id="sync">'+(navigator.onLine?'☁︎ синхронизировано':'нет сети')+'</div>';
   const ni=$('#tIn');if(ni){ni.value=tv;if(tf)ni.focus()}
@@ -2140,6 +2166,7 @@ function whoScreen(){
   gate('<h1>Кто ты?</h1><div class="sub">Выбери себя на этом телефоне. Потом можно поменять в настройках.</div><div class="who"><button id="wa" style="background:var(--a)">'+esc(c.emoA)+'<br>'+esc(c.nameA)+'</button><button id="wb" style="background:var(--b)">'+esc(c.emoB)+'<br>'+esc(c.nameB)+'</button></div>',
   s=>{q(s,'wa').onclick=()=>{setMe('a');start()};q(s,'wb').onclick=()=>{setMe('b');start()}});
 }
+$('#fab').addEventListener('click',()=>{if(!session||!me)return;txForm(null,{type:'exp',pre:{d:todayKey()}})});
 function start(){$('#tabbar').style.display='';tab='todo';captureUrl();if(SHARED)tab='money';render();takeShared();setTimeout(tgPoll,1200)}
 
 async function boot(){
