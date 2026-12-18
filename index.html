@@ -229,6 +229,7 @@ html.calm .btn.sec{background:var(--card2);color:var(--text)}
 .qbtns button{appearance:none;border:0;border-radius:16px;height:48px;font:inherit;font-weight:700;background:var(--card);color:var(--text);cursor:pointer}
 .qbtns button.p{background:var(--acc);color:#fff}
 .fab{position:fixed;right:16px;bottom:calc(env(safe-area-inset-bottom) + 84px);z-index:15;height:52px;padding:0 20px;border:0;border-radius:26px;background:var(--acc);color:#fff;font:inherit;font-weight:800;font-size:16px;box-shadow:0 6px 18px rgba(0,0,0,.25);cursor:pointer}.fab:active{transform:scale(.96)}
+.fwarn{margin-top:10px;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--r) 12%,transparent);color:var(--text);font-size:14px;line-height:1.35}
 .qbtns.q2{grid-template-columns:1fr 1fr;margin-top:-4px}.qbtns.q2 button{height:44px;font-weight:600;font-size:14px}
 .mrowbtn{display:flex;align-items:center;gap:12px;width:100%;appearance:none;border:0;background:var(--card2);color:var(--text);border-radius:16px;padding:12px 14px;margin-bottom:8px;font:inherit;text-align:left;cursor:pointer}.mrowbtn .ico{font-size:22px}.mrowbtn>span:nth-child(2){flex:1;display:flex;flex-direction:column;gap:2px}.mrowbtn .go{color:var(--mute);font-size:20px}
 .hscroll{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 6px;scrollbar-width:none}
@@ -1558,9 +1559,9 @@ function budForm(b0,acc){
 function nextDate(d){const k=d.d;if(d.rep==='w')return addDays(k,7);if(d.rep!=='m'&&d.rep!=='y')return null;
   const p=parse(k),dom=d.dom||p.getDate(),y=p.getFullYear(),m=p.getMonth()+(d.rep==='m'?1:12),last=new Date(y,m+1,0).getDate();return key(new Date(y,m,Math.min(dom,last)))}
 function advancePlan(p){const nd=nextDate(p.data);if(nd)put(p.id,'plan',p.owner,Object.assign({},p.data,{d:nd}));else del(p.id)}
-function planForm(p0){
+function planForm(p0,pre){
   const sel=accSel();
-  const d0=p0?p0.data:{title:'',a:'',cat:'Аренда / ипотека',acc:sel!=='all'?sel:'',d:addDays(todayKey(),1),rep:'m'};
+  const d0=p0?p0.data:Object.assign({title:'',a:'',cat:'Аренда / ипотека',acc:sel!=='all'?sel:'',d:addDays(todayKey(),1),rep:'m'},pre||{});
   let cat=d0.cat,rep=d0.rep,acc=d0.acc||'';
   sheet('<h3>'+(p0?'Платёж':'Предстоящий платёж')+'</h3>'+fld('fT','Что оплатить',d0.title,'placeholder="Аренда, интернет, кредит…"')+'<div class="mrow">'+fld('fA','Сумма, ₸',d0.a,NUM)+fld('fD','Когда',d0.d,'type="date"')+'</div>'+
     '<div class="fld"><label>Повтор</label><div class="chips" id="fR"></div></div><div class="fld"><label>С какого счёта</label><div class="chips" id="fS"></div></div><div class="fld"><label>Категория</label><div class="chips" id="fC"></div></div>'+
@@ -1978,6 +1979,28 @@ function acceptAllInbox(){
   toast('Принято: '+n+(skip?' · '+skip+' переводов оставил на разбор':'')+'. Категории можно поправить в «Все операции»');
   render();
 }
+/* подписки: одно и то же место, похожая сумма, раз в месяц, минимум 2 месяца подряд */
+function subsFind(){
+  const t=todayKey(),from=addDays(t,-125),G={};
+  myTx().forEach(x=>{const d=x.data;if(d.t!=='exp'||d.d<from||d.d>t)return;const k=String(d.note||'').toLowerCase().replace(/[\d*#]+/g,' ').replace(/\s+/g,' ').trim();if(k.length<3)return;(G[k]=G[k]||[]).push(d)});
+  const plans=all('plan').filter(p=>p.owner===me||p.owner==='both').map(p=>String(p.data.title||'').toLowerCase()),hid=LS.get('subHide',[]);
+  const R=[];
+  Object.keys(G).forEach(k=>{const L=G[k].sort((a,b)=>a.d.localeCompare(b.d)),ms=new Set(L.map(d=>d.d.slice(0,7)));
+    if(ms.size<2||L.length>ms.size+1)return;
+    const as=L.map(d=>d.a),mn=Math.min(...as),mx=Math.max(...as);if(mx>mn*1.15)return;
+    const last=L[L.length-1];if(diffDays(last.d,t)>45)return;
+    if(hid.includes(k)||plans.some(p=>p&&(p.includes(k)||k.includes(p))))return;
+    let nd=last.d;const dom=parse(last.d).getDate();do{const d=parse(nd),n=new Date(d.getFullYear(),d.getMonth()+1,1),dim=new Date(n.getFullYear(),n.getMonth()+1,0).getDate();nd=key(new Date(n.getFullYear(),n.getMonth(),Math.min(dom,dim)))}while(nd<t);
+    R.push({k,title:last.note,a:last.a,cat:last.cat,acc:last.acc||'',next:nd,n:ms.size})});
+  return R.sort((a,b)=>b.a-a.a);
+}
+function subsHtml(){
+  const R=subsFind(),tot=R.reduce((s,x)=>s+x.a,0);
+  let h='<div class="card"><div class="shead"><div><h3>🔁 Подписки и регулярные списания</h3><span class="sub">нашёл сам по твоим операциям</span></div>'+(tot?'<b style="white-space:nowrap;font-variant-numeric:tabular-nums">'+fmt(tot)+'/мес</b>':'')+'</div>';
+  if(!R.length)return h+'<div class="empty">Пока не нашёл. Нужны операции минимум за два месяца: одно и то же место и похожая сумма раз в месяц.</div></div>';
+  R.forEach((x,i)=>{h+='<div class="item"><div class="ico">'+catIco(x.cat)+'</div><div class="nm"><div class="t">'+esc(x.title)+'</div><div class="s">'+x.n+' мес. подряд · следующее около '+dLabel(x.next)+'</div><div style="margin-top:6px;display:flex;gap:12px"><button class="lnk" data-act="msubadd" data-i="'+i+'" style="font-size:14px">+ В платежи</button><button class="lnk" data-act="msubhide" data-i="'+i+'" style="font-size:14px;color:var(--mute)">Не подписка</button></div></div><div class="amt">−'+fmt(x.a)+'</div></div>'});
+  return h+'<div class="sub" style="margin-top:8px">«В платежи» добавит списание в «Предстоящие», и оно будет учтено в «Можно тратить в день».</div></div>';
+}
 function dailyHtml(){
   const t=todayKey(),[m1,m2]=monthRange(t),left=diffDays(t,m2)+1;
   const cards=accts().filter(a=>accType(a)==='card');if(!cards.length)return '';
@@ -1985,7 +2008,14 @@ function dailyHtml(){
   const due=all('plan').filter(p=>(p.owner===me||p.owner==='both')&&p.data.d&&p.data.d>=t&&p.data.d<=m2&&!p.data.inc).reduce((s,p)=>s+(+p.data.a||0),0);
   const free=bal-due,perDay=free/left;
   const today=myTx().filter(x=>x.data.d===t&&x.data.t==='exp').reduce((s,x)=>s+x.data.a,0);
-  return '<div class="card day"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><div><div class="sub">Можно тратить в день</div><b style="font-size:22px;font-variant-numeric:tabular-nums" class="'+(perDay<0?'over':'')+'">'+fmt(Math.max(0,perDay))+'</b></div><div style="text-align:right"><div class="sub">Сегодня потрачено</div><b style="font-size:17px;font-variant-numeric:tabular-nums">'+fmt(today)+'</b></div></div><div class="sub" style="margin-top:6px">Остаток на картах'+(due?' за вычетом платежей до конца месяца':'')+' ÷ '+left+' дн. до конца месяца</div></div>';
+  /* прогноз: средний расход в день за последние 14 дней (без сегодняшнего) против свободного остатка */
+  let warn='';
+  {const st=pcfg(me).mStart||'',f0=addDays(t,-14),f=st>f0?st:f0,n=diffDays(f,t);
+    if(n>=5){const sp=myTx().filter(x=>x.data.t==='exp'&&x.data.d>=f&&x.data.d<t).reduce((s,x)=>s+x.data.a,0),pace=sp/n;
+      if(pace>0&&free>0&&pace*left>free*1.05){const dd=Math.floor(free/pace);warn='<div class="fwarn">⚠️ При таком темпе ('+fmt(pace)+' в день) денег хватит примерно до '+dLabel(addDays(t,dd))+', а до конца месяца не хватит '+fmt(pace*left-free)+'.</div>'}
+      else if(free<=0)warn='<div class="fwarn">⚠️ Остатка на картах не хватает на платежи до конца месяца: нужно ещё '+fmt(-free)+'.</div>'}
+    else if(free<=0&&due)warn='<div class="fwarn">⚠️ Остатка на картах не хватает на платежи до конца месяца: нужно ещё '+fmt(-free)+'.</div>'}
+  return '<div class="card day"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><div><div class="sub">Можно тратить в день</div><b style="font-size:22px;font-variant-numeric:tabular-nums" class="'+(perDay<0?'over':'')+'">'+fmt(Math.max(0,perDay))+'</b></div><div style="text-align:right"><div class="sub">Сегодня потрачено</div><b style="font-size:17px;font-variant-numeric:tabular-nums">'+fmt(today)+'</b></div></div><div class="sub" style="margin-top:6px">Остаток на картах'+(due?' за вычетом платежей до конца месяца':'')+' ÷ '+left+' дн. до конца месяца</div>'+warn+'</div>';
 }
 function moneyTab(){
   const A=accts(),sel=accSel(),per=mPer(),[p1,p2]=perRange(per),ibx=inbox();
@@ -2010,7 +2040,7 @@ function moreHtml(sel,soon){
   const A=accts(),dep=A.filter(a=>accType(a)!=='card').length,ex=exps_().length+all('debt').filter(x=>x.owner===me&&!x.data.done&&x.data.dir==='in').length;
   const plans=all('plan').filter(p=>p.owner===me||p.owner==='both').length,debts=all('debt').filter(x=>x.owner===me&&!x.data.done).length;
   const goals=all('goal').filter(g=>g.owner===me||g.owner==='both').length;
-  const S=[['up','🗓 Платежи',plans,upcomingHtml],['plan','🧭 План на месяц',0,nextPlanHtml],['goal','🐷 Накопления',goals,goalsHtml],['debt','🤝 Долги',debts,debtsHtml],
+  const S=[['up','🗓 Платежи',plans,upcomingHtml],['sub','🔁 Подписки',subsFind().length,subsHtml],['plan','🧭 План на месяц',0,nextPlanHtml],['goal','🐷 Накопления',goals,goalsHtml],['debt','🤝 Долги',debts,debtsHtml],
     ['exp','💰 Жду деньги',ex,expectHtml],['buy','🛍 Купить',buys().length,buyHtml],['dep','🏦 Депозиты и наличные',dep,depositsHtml],['dyn','📈 Динамика трат',0,()=>dynHtml(sel)],['cap','🏛 Капитал',0,capitalHtml]]
     .filter(x=>!(soon&&x[0]==='up'));
   const open=LS.get('mOpen',[]);
@@ -2036,6 +2066,8 @@ function moneyAct(a,el,id){
   switch(a){
     case 'mper':LS.set('mPer',el.dataset.k);render();return true;
     case 'mset':moneySettings();return true;
+    case 'msubadd':{const x=subsFind()[+el.dataset.i];if(x)planForm(null,{title:x.title,a:x.a,cat:x.cat,acc:x.acc,d:x.next,rep:'m'});return true}
+    case 'msubhide':{const x=subsFind()[+el.dataset.i];if(x){LS.set('subHide',LS.get('subHide',[]).concat(x.k));render()}return true}
     case 'mibxall':acceptAllInbox();return true;
     case 'mmore':{const k=el.dataset.k,o=LS.get('mOpen',[]);LS.set('mOpen',o.includes(k)?o.filter(x=>x!==k):o.concat(k));render();return true}
     case 'msel':LS.set('accSel',id);render();return true;
