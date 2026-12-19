@@ -445,26 +445,27 @@ begin;
 -- 1) копия всех записей на всякий случай (через приложение её никто не прочитает)
 create table if not exists public.items_backup_20261213 as select * from public.items;
 alter table public.items_backup_20261213 enable row level security;
--- 2) у каждой записи — владелец; все прежние записи остаются этому аккаунту
+-- 2) старые правила, которые мешают менять колонку, убираем первыми
+do $$ declare p text; begin
+  for p in select policyname from pg_policies where schemaname = 'public' and tablename = 'items' loop
+    execute format('drop policy %I on public.items', p);
+  end loop;
+end $$;
+-- 3) у каждой записи — владелец; все прежние записи остаются этому аккаунту
 alter table public.items add column if not exists user_id uuid;
 alter table public.items alter column user_id drop default;
 alter table public.items alter column user_id type uuid using nullif(user_id::text, '')::uuid;
 update public.items set user_id = '${u}' where user_id is null;
 alter table public.items alter column user_id set default auth.uid();
 alter table public.items alter column user_id set not null;
--- 3) одинаковые служебные записи у разных людей не мешают друг другу
+-- 4) одинаковые служебные записи у разных людей не мешают друг другу
 do $$ declare c text; begin
   select conname into c from pg_constraint where conrelid = 'public.items'::regclass and contype = 'p';
   if c is not null then execute format('alter table public.items drop constraint %I', c); end if;
 end $$;
 alter table public.items add primary key (user_id, id);
--- 4) защита: читать и менять можно только свои записи
+-- 5) защита: читать и менять можно только свои записи
 alter table public.items enable row level security;
-do $$ declare p text; begin
-  for p in select policyname from pg_policies where schemaname = 'public' and tablename = 'items' loop
-    execute format('drop policy %I on public.items', p);
-  end loop;
-end $$;
 create policy "only own rows" on public.items for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 commit;
