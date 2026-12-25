@@ -766,6 +766,24 @@ function personTab(o){
   h+='<div class="card"><div class="shead"><h3>По категориям · '+MON[parse(day).getMonth()]+'</h3></div>'+catBars(txOf(o).filter(t=>t.data.t==='exp'&&t.data.d>=m1&&t.data.d<=m2))+'</div>';
   return '<div class="wrap" style="--pc:'+colOf(o)+'">'+h+'</div>';
 }
+/* важные даты пары: годовщины, дни рождения, с отсчётом */
+const MDK=[['ann','💍 Годовщина'],['bd','🎂 День рождения'],['oth','⭐ Другое']];
+function mdOcc(ds){const t=parse(todayKey()),o=parse(ds);let y=t.getFullYear();const mk=yy=>new Date(yy,o.getMonth(),o.getMonth()===1&&o.getDate()===29&&new Date(yy,1,29).getMonth()!==1?28:o.getDate());let c=mk(y);if(c<t)c=mk(++y);return{k:key(c),yrs:c.getFullYear()-o.getFullYear()}}
+function mdatesHtml(){
+  const L=all('mdate').map(x=>Object.assign({x},mdOcc(x.data.d))).sort((a,b)=>a.k.localeCompare(b.k)),t=todayKey();
+  let h='<div class="card"><div class="shead"><h3>💞 Важные даты</h3><button class="lnk" data-act="anewmdate">+ Дата</button></div>';
+  if(!L.length)return h+'<div class="empty">Годовщина, день рождения, первая встреча — добавь, и приложение будет отсчитывать дни.</div></div>';
+  L.forEach(o=>{const dd=diffDays(t,o.k),kd=(MDK.find(k=>k[0]===o.x.data.kind)||MDK[2])[1],ico=kd.split(' ')[0];
+    h+='<div class="item"><div class="ico">'+ico+'</div><div class="nm" data-act="amdate" data-id="'+o.x.id+'"><div class="t">'+esc(o.x.data.title)+'</div><div class="s">'+dLabel(o.k)+(o.yrs>0&&o.x.data.kind!=='oth'?' · '+o.yrs+' '+(o.yrs%10===1&&o.yrs!==11?'год':o.yrs%10>=2&&o.yrs%10<=4&&(o.yrs<10||o.yrs>20)?'года':'лет'):'')+'</div></div><div class="amt" style="color:'+(dd<=7?'var(--acc)':'var(--mute)')+'">'+(dd===0?'сегодня 🎉':dd===1?'завтра':'через '+dd+' дн.')+'</div></div>'});
+  return h+'</div>';
+}
+function mdateForm(x0){
+  const d0=x0?x0.data:{title:'',d:todayKey(),kind:'ann'};let kind=d0.kind||'ann';
+  sheet('<h3>'+(x0?'Важная дата':'Новая важная дата')+'</h3>'+fld('fT','Что за дата',d0.title,'placeholder="Годовщина свадьбы, день рождения Айдара…"')+fld('fD','Когда (первый раз)',d0.d,'type="date"')+'<div class="fld"><label>Тип</label><div class="chips" id="fK"></div></div><div class="sub" style="margin-bottom:10px">Повторяется каждый год.</div><button class="btn" id="ok">Сохранить</button>'+(x0?'<button class="danger" id="rm">Удалить</button>':''),
+  s=>{chips(q(s,'fK'),MDK,kind,n=>kind=n,(n,l)=>l);
+    q(s,'ok').onclick=()=>{const title=q(s,'fT').value.trim(),d=q(s,'fD').value;if(!title){q(s,'fT').focus();return}if(!d){q(s,'fD').focus();return}put(x0?x0.id:'mdate-'+uid(),'mdate','both',{title,d,kind});close_()};
+    if(x0)q(s,'rm').onclick=()=>{if(confirm('Удалить дату?')){del(x0.id);close_()}}});
+}
 function usTab(){
   const c=cfg(),[m1,m2]=monthRange(day);
   const exps=all('tx').filter(t=>t.data.t==='exp'&&t.data.d>=m1&&t.data.d<=m2);
@@ -777,13 +795,16 @@ function usTab(){
     '<div class="hb"><button data-act="sexp">− Совместная трата</button></div></div>';
   // доли
   h+='<div class="card"><div class="shead"><h3>Кто сколько потратил</h3></div><div style="display:flex;height:14px;border-radius:8px;overflow:hidden;background:var(--card2)"><i style="width:'+(tot?sa/tot*100:50)+'%;background:var(--a)"></i><i style="flex:1;background:var(--b)"></i></div><div style="display:flex;justify-content:space-between;margin-top:6px" class="sub"><span>'+esc(c.nameA)+' '+(tot?Math.round(sa/tot*100):0)+'%</span><span>'+esc(c.nameB)+' '+(tot?Math.round(sbb/tot*100):0)+'%</span></div>';
-  if(shA||shB){const half=(shA+shB)/2,diff=shA-half;h+='<div class="sub" style="margin-top:10px">Совместные траты: '+fmt(shA+shB)+'. '+(Math.round(diff)===0?'Платите поровну.':'Чтобы было пополам: '+(diff>0?esc(c.nameB)+' → '+esc(c.nameA):esc(c.nameA)+' → '+esc(c.nameB))+' '+fmt(Math.abs(diff))+'.')+'</div>'}
+  {const up=all('settle').reduce((m,x)=>x.data.upto>m?x.data.upto:m,''),sh=all('tx').filter(t=>t.data.t==='exp'&&t.data.shared&&t.data.d>up),pa=sh.filter(t=>t.owner==='a').reduce((s,t)=>s+t.data.a,0),pb=sh.filter(t=>t.owner==='b').reduce((s,t)=>s+t.data.a,0);
+    if(pa||pb){const half=(pa+pb)/2,diff=pa-half;h+='<div class="sub" style="margin-top:10px">Совместные траты '+(up?'с '+dLabel(addDays(up,1)):'за всё время')+': '+fmt(pa+pb)+'. '+(Math.round(diff)===0?'Платите поровну.':'Чтобы было пополам: <b style="color:var(--text)">'+(diff>0?esc(c.nameB)+' → '+esc(c.nameA):esc(c.nameA)+' → '+esc(c.nameB))+' '+fmt(Math.abs(diff))+'</b>.')+'</div><button class="btn sec sm" data-act="asettle" data-d="'+Math.round(diff)+'" style="margin-top:8px">✓ Рассчитались</button>'}
+    else if(up)h+='<div class="sub" style="margin-top:10px">Рассчитались '+dLabel(up)+'. Новых совместных трат нет.</div>'}
   h+='</div>';
   h+=monthChart(['a','b']);
   const dayAll=exps.filter(t=>t.data.d===day).sort((a,b)=>(b.updated_at||'').localeCompare(a.updated_at||''));
   h+='<div class="card" id="daytx"><div class="shead"><h3>Траты обоих · '+dLabel(day)+'</h3>'+(dayAll.length?'<span class="amt">−'+fmt(dayAll.reduce((s,t)=>s+t.data.a,0))+'</span>':'')+'</div>'+txList(dayAll,true)+'</div>';
   h+='<div class="card"><div class="shead"><h3>Общие категории</h3></div>'+catBars(exps)+'</div>';
   h+=tasksBlock('both',true);
+  h+=mdatesHtml();
   // свидания
   const t=todayKey(),dates=all('date').sort((a,b)=>(a.data.d+a.data.time).localeCompare(b.data.d+b.data.time));
   const up=dates.filter(d=>d.data.d>=t),past=dates.filter(d=>d.data.d<t).slice(-3).reverse();
@@ -2332,6 +2353,9 @@ $('#app').addEventListener('click',e=>{
     case 'perend':{const p=get(id);put(id,'period',p.owner,Object.assign({},p.data,{end:todayKey()}));break}
     case 'perlist':{e.preventDefault();const o=el.dataset.o;const l=all('period').filter(p=>p.owner===o).sort((x,y)=>y.data.start.localeCompare(x.data.start));sheet('<h3>Записи цикла</h3>'+l.map(p=>'<div class="item"><div class="nm" data-pid="'+p.id+'"><div class="t">'+dLabel(p.data.start)+(p.data.end?' — '+dLabel(p.data.end):'')+'</div></div><span class="sub">›</span></div>').join(''),s=>s.querySelectorAll('[data-pid]').forEach(n=>n.onclick=()=>periodForm(get(n.dataset.pid))));break}
     case 'adddate':dateForm(null);break;
+    case 'anewmdate':mdateForm(null);break;
+    case 'amdate':mdateForm(get(id));break;
+    case 'asettle':{const d=+el.dataset.d;if(confirm('Отметить, что вы рассчитались за совместные траты?')){put('settle-'+uid(),'settle','both',{upto:todayKey(),amt:d});toast('Записал: рассчитались')}break}
     case 'edate':dateForm(get(id));break;
     case 'planidea':dateForm(null,el.dataset.x);break;
     case 'moreideas':LS.set('ideaSeed',LS.get('ideaSeed',0)+1);render();break;
